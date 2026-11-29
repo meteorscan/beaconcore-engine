@@ -3607,7 +3607,7 @@
       "score_raw": 0.7817962215257422,
       "grade_raw": "A",
       "tg_message_id": 11041,
-      "_last_checked_t": 1795976100000,
+      "_last_checked_t": 1795977000000,
       "active_sl": 9.434224799999999,
       "be_armed": false,
       "partial_done": false,
@@ -3616,5 +3616,5 @@
     }
   ],
   "macro_events": [],
-  "last_run_ts": 1795977039032
+  "last_run_ts": 1795977928002
 }
