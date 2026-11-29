@@ -242,10 +242,10 @@
         "sum_r": 0.55
       },
       "LINK|trend|intraday|Liquidity Sweep": {
-        "n": 3,
-        "wins": 1,
+        "n": 4,
+        "wins": 2,
         "losses": 2,
-        "sum_r": -0.34999999999999987
+        "sum_r": 1.194710550772872
       },
       "DOGE|trend|intraday|Reversal": {
         "n": 2,
@@ -329,9 +329,9 @@
         "sum_conf": 11.448521060775448
       },
       "Liquidity Sweep|A": {
-        "n": 18,
-        "wins": 6,
-        "sum_conf": 13.756240621521293
+        "n": 19,
+        "wins": 7,
+        "sum_conf": 14.538036843047035
       },
       "Momentum|A+": {
         "n": 18,
@@ -375,7 +375,7 @@
     "fill_stats": {
       "Liquidity Sweep|pending": {
         "dispatched": 44,
-        "filled": 32,
+        "filled": 33,
         "expired": 11
       },
       "Momentum|pending": {
@@ -3564,9 +3564,7 @@
       "exit_model": "managed",
       "tp1_hit": false,
       "resolution_logic_version": "1.1.0"
-    }
-  ],
-  "active_signals": [
+    },
     {
       "id": "LINK-Liquidity Sweep-1795968041764",
       "symbol": "LINK",
@@ -3574,49 +3572,34 @@
       "engine": "Liquidity Sweep",
       "counter_trend": false,
       "direction": "bearish",
-      "style": "intraday",
-      "entry_kind": "pending",
       "entry": 9.3033832,
       "sl": 9.434224799999999,
       "tp1": 9.0339,
       "tp2": 9.0137,
-      "rr1": 2.0596140676971624,
-      "rr2": 2.213999217374324,
+      "r_realized": 1.5447105507728718,
+      "mae_r": 0.4327125317941649,
+      "mfe_r": 2.3997199667384446,
+      "forensic_category": "genuine_variance",
       "confidence": 0.5539669788401917,
       "grade": "A",
-      "confluences": [
-        "EQH/EQL sweep",
-        "equal-cluster liquidity",
-        "OTE retracement entry"
-      ],
+      "grade_raw": "A",
+      "score_raw": 0.7817962215257422,
       "regime_at_entry": {
         "trend_strength": 27.367553004727238,
         "volatility_pctl": 54.166666666666664,
         "macro_bias": "bearish"
       },
-      "sl_anchor_tf": "15m",
-      "entry_filled": true,
-      "pending_bars": 10,
-      "status": "active",
-      "created_ts": 1795968041764,
-      "filled_ts": 1795976100000,
-      "mae_r": 0.4327125317941649,
-      "mfe_r": 2.0305713167677935,
-      "resolution_logic_version": "1.1.0",
+      "regime_src": "entry",
+      "resolved_ts": 1795992300000,
+      "result": "win",
+      "style": "intraday",
+      "entry_kind": "pending",
       "exit_model": "managed",
-      "score_raw": 0.7817962215257422,
-      "grade_raw": "A",
-      "tg_message_id": 11041,
-      "_last_checked_t": 1795991400000,
-      "active_sl": 9.29501015512,
-      "be_armed": true,
-      "partial_done": true,
-      "banked_r": 0.5149035169242906,
-      "tp1_hit": false,
-      "be_ts": 1795986000000,
-      "partial_ts": 1795986000000
+      "tp1_hit": true,
+      "resolution_logic_version": "1.1.0"
     }
   ],
+  "active_signals": [],
   "macro_events": [],
-  "last_run_ts": 1795992334064
+  "last_run_ts": 1795993245906
 }
