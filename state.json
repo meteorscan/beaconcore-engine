@@ -3601,13 +3601,13 @@
       "created_ts": 1795968041764,
       "filled_ts": 1795976100000,
       "mae_r": 0.4327125317941649,
-      "mfe_r": 0.35144174329877353,
+      "mfe_r": 0.4271057522989703,
       "resolution_logic_version": "1.1.0",
       "exit_model": "managed",
       "score_raw": 0.7817962215257422,
       "grade_raw": "A",
       "tg_message_id": 11041,
-      "_last_checked_t": 1795981500000,
+      "_last_checked_t": 1795982400000,
       "active_sl": 9.434224799999999,
       "be_armed": false,
       "partial_done": false,
@@ -3616,5 +3616,5 @@
     }
   ],
   "macro_events": [],
-  "last_run_ts": 1795982439921
+  "last_run_ts": 1795983330956
 }
