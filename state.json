@@ -368,7 +368,7 @@
     },
     "fill_stats": {
       "Liquidity Sweep|pending": {
-        "dispatched": 42,
+        "dispatched": 43,
         "filled": 30,
         "expired": 11
       },
@@ -400,15 +400,15 @@
     },
     "filter_funnel": {
       "tp1_capped": {
-        "seen": 275,
-        "rejected": 275
+        "seen": 276,
+        "rejected": 276
       },
       "liquidity_sanity": {
-        "seen": 440,
+        "seen": 442,
         "rejected": 0
       },
       "dispatch_gate": {
-        "seen": 440,
+        "seen": 442,
         "rejected": 0
       }
     },
@@ -3527,15 +3527,61 @@
       "status": "active",
       "created_ts": 1795964444655,
       "filled_ts": 1795963500000,
-      "mae_r": 0.13434296265373252,
+      "mae_r": 0.27459981420094337,
       "mfe_r": 0.39368283140629473,
       "resolution_logic_version": "1.1.0",
       "exit_model": "managed",
       "score_raw": 0.8141341847653472,
       "grade_raw": "A+",
       "tg_message_id": 11039,
-      "_last_checked_t": 1795965300000,
+      "_last_checked_t": 1795966200000,
       "active_sl": 72.687615,
+      "be_armed": false,
+      "partial_done": false,
+      "banked_r": 0.0,
+      "tp1_hit": false
+    },
+    {
+      "id": "LTC-Liquidity Sweep-1795967138157",
+      "symbol": "LTC",
+      "asset_class": "crypto",
+      "engine": "Liquidity Sweep",
+      "counter_trend": false,
+      "direction": "bearish",
+      "style": "intraday",
+      "entry_kind": "pending",
+      "entry": 44.171152000000006,
+      "sl": 44.449405,
+      "tp1": 43.55899540000002,
+      "tp2": 43.21,
+      "rr1": 2.2,
+      "rr2": 3.45423769015979,
+      "confidence": 0.5421203480370178,
+      "grade": "A",
+      "confluences": [
+        "EQH/EQL sweep",
+        "OTE retracement entry"
+      ],
+      "regime_at_entry": {
+        "trend_strength": 23.819963603864256,
+        "volatility_pctl": 31.666666666666668,
+        "macro_bias": "bearish"
+      },
+      "sl_anchor_tf": "15m",
+      "entry_filled": false,
+      "pending_bars": 0,
+      "status": "pending",
+      "created_ts": 1795967138157,
+      "filled_ts": null,
+      "mae_r": 0.0,
+      "mfe_r": 0.0,
+      "resolution_logic_version": "1.1.0",
+      "exit_model": "managed",
+      "score_raw": 0.7565234091456379,
+      "grade_raw": "A",
+      "tg_message_id": 11040,
+      "_last_checked_t": 1795965300000,
+      "active_sl": 44.449405,
       "be_armed": false,
       "partial_done": false,
       "banked_r": 0.0,
@@ -3543,5 +3589,5 @@
     }
   ],
   "macro_events": [],
-  "last_run_ts": 1795966243131
+  "last_run_ts": 1795967138157
 }
