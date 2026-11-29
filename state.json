@@ -3534,7 +3534,7 @@
       "score_raw": 0.8141341847653472,
       "grade_raw": "A+",
       "tg_message_id": 11039,
-      "_last_checked_t": 1795972500000,
+      "_last_checked_t": 1795973400000,
       "active_sl": 72.687615,
       "be_armed": false,
       "partial_done": false,
@@ -3580,7 +3580,7 @@
       "score_raw": 0.7565234091456379,
       "grade_raw": "A",
       "tg_message_id": 11040,
-      "_last_checked_t": 1795972500000,
+      "_last_checked_t": 1795973400000,
       "active_sl": 44.449405,
       "be_armed": false,
       "partial_done": false,
@@ -3616,7 +3616,7 @@
       },
       "sl_anchor_tf": "15m",
       "entry_filled": false,
-      "pending_bars": 7,
+      "pending_bars": 8,
       "status": "pending",
       "created_ts": 1795968041764,
       "filled_ts": null,
@@ -3627,7 +3627,7 @@
       "score_raw": 0.7817962215257422,
       "grade_raw": "A",
       "tg_message_id": 11041,
-      "_last_checked_t": 1795972500000,
+      "_last_checked_t": 1795973400000,
       "active_sl": 9.434224799999999,
       "be_armed": false,
       "partial_done": false,
@@ -3636,5 +3636,5 @@
     }
   ],
   "macro_events": [],
-  "last_run_ts": 1795973438212
+  "last_run_ts": 1795974332099
 }
