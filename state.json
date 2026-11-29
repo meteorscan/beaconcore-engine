@@ -254,10 +254,10 @@
         "sum_r": 1.0540264334899625
       },
       "LTC|trend|intraday|Liquidity Sweep": {
-        "n": 1,
+        "n": 2,
         "wins": 1,
-        "losses": 0,
-        "sum_r": 1.5656567493513713
+        "losses": 1,
+        "sum_r": 0.5656567493513713
       },
       "TAO|range|intraday|Breaker Block": {
         "n": 1,
@@ -314,18 +314,24 @@
         "losses": 0,
         "sum_r": 0.0,
         "breakeven": 1
+      },
+      "SOL|trend|intraday|Liquidity Sweep": {
+        "n": 1,
+        "wins": 0,
+        "losses": 1,
+        "sum_r": -1.0
       }
     },
     "calibration_buckets": {
       "Liquidity Sweep|A+": {
-        "n": 13,
+        "n": 14,
         "wins": 0,
-        "sum_conf": 10.634386876010101
+        "sum_conf": 11.448521060775448
       },
       "Liquidity Sweep|A": {
-        "n": 17,
+        "n": 18,
         "wins": 6,
-        "sum_conf": 12.999717212375655
+        "sum_conf": 13.756240621521293
       },
       "Momentum|A+": {
         "n": 18,
@@ -369,7 +375,7 @@
     "fill_stats": {
       "Liquidity Sweep|pending": {
         "dispatched": 44,
-        "filled": 30,
+        "filled": 32,
         "expired": 11
       },
       "Momentum|pending": {
@@ -457,7 +463,7 @@
       },
       "SOL": {
         "direction": "bearish",
-        "until_ts": 1795760100000
+        "until_ts": 1795979700000
       },
       "TAO": {
         "direction": "bearish",
@@ -477,7 +483,7 @@
       },
       "LTC": {
         "direction": "bearish",
-        "until_ts": 1795811400000
+        "until_ts": 1795979700000
       },
       "AVAX": {
         "direction": "bearish",
@@ -3492,9 +3498,7 @@
       "exit_model": "managed",
       "tp1_hit": true,
       "resolution_logic_version": "1.1.0"
-    }
-  ],
-  "active_signals": [
+    },
     {
       "id": "SOL-Liquidity Sweep-1795964444655",
       "symbol": "SOL",
@@ -3502,44 +3506,31 @@
       "engine": "Liquidity Sweep",
       "counter_trend": false,
       "direction": "bearish",
-      "style": "intraday",
-      "entry_kind": "pending",
       "entry": 72.08158399999999,
       "sl": 72.687615,
       "tp1": 70.774,
       "tp2": 70.718,
-      "rr1": 2.157618999688115,
-      "rr2": 2.2500235136486175,
+      "r_realized": -1.0,
+      "mae_r": 1.2761987423085777,
+      "mfe_r": 0.717098630268065,
+      "forensic_category": "genuine_variance",
       "confidence": 0.8141341847653472,
       "grade": "A+",
-      "confluences": [
-        "EQH/EQL sweep",
-        "OTE retracement entry"
-      ],
+      "grade_raw": "A+",
+      "score_raw": 0.8141341847653472,
       "regime_at_entry": {
         "trend_strength": 29.130071984983612,
         "volatility_pctl": 53.333333333333336,
         "macro_bias": "bearish"
       },
-      "sl_anchor_tf": "15m",
-      "entry_filled": true,
-      "pending_bars": 0,
-      "status": "active",
-      "created_ts": 1795964444655,
-      "filled_ts": 1795963500000,
-      "mae_r": 0.2911006202653046,
-      "mfe_r": 0.717098630268065,
-      "resolution_logic_version": "1.1.0",
+      "regime_src": "entry",
+      "resolved_ts": 1795976100000,
+      "result": "loss",
+      "style": "intraday",
+      "entry_kind": "pending",
       "exit_model": "managed",
-      "score_raw": 0.8141341847653472,
-      "grade_raw": "A+",
-      "tg_message_id": 11039,
-      "_last_checked_t": 1795975200000,
-      "active_sl": 72.687615,
-      "be_armed": false,
-      "partial_done": false,
-      "banked_r": 0.0,
-      "tp1_hit": false
+      "tp1_hit": false,
+      "resolution_logic_version": "1.1.0"
     },
     {
       "id": "LTC-Liquidity Sweep-1795967138157",
@@ -3548,45 +3539,34 @@
       "engine": "Liquidity Sweep",
       "counter_trend": false,
       "direction": "bearish",
-      "style": "intraday",
-      "entry_kind": "pending",
       "entry": 44.171152000000006,
       "sl": 44.449405,
       "tp1": 43.55899540000002,
       "tp2": 43.21,
-      "rr1": 2.2,
-      "rr2": 3.45423769015979,
+      "r_realized": -1.0,
+      "mae_r": 1.544809939156108,
+      "mfe_r": 0.669002670231811,
+      "forensic_category": "genuine_variance",
       "confidence": 0.5421203480370178,
       "grade": "A",
-      "confluences": [
-        "EQH/EQL sweep",
-        "OTE retracement entry"
-      ],
+      "grade_raw": "A",
+      "score_raw": 0.7565234091456379,
       "regime_at_entry": {
         "trend_strength": 23.819963603864256,
         "volatility_pctl": 31.666666666666668,
         "macro_bias": "bearish"
       },
-      "sl_anchor_tf": "15m",
-      "entry_filled": true,
-      "pending_bars": 0,
-      "status": "active",
-      "created_ts": 1795967138157,
-      "filled_ts": 1795966200000,
-      "mae_r": 0.47384215084830894,
-      "mfe_r": 0.669002670231811,
-      "resolution_logic_version": "1.1.0",
+      "regime_src": "entry",
+      "resolved_ts": 1795976100000,
+      "result": "loss",
+      "style": "intraday",
+      "entry_kind": "pending",
       "exit_model": "managed",
-      "score_raw": 0.7565234091456379,
-      "grade_raw": "A",
-      "tg_message_id": 11040,
-      "_last_checked_t": 1795975200000,
-      "active_sl": 44.449405,
-      "be_armed": false,
-      "partial_done": false,
-      "banked_r": 0.0,
-      "tp1_hit": false
-    },
+      "tp1_hit": false,
+      "resolution_logic_version": "1.1.0"
+    }
+  ],
+  "active_signals": [
     {
       "id": "LINK-Liquidity Sweep-1795968041764",
       "symbol": "LINK",
@@ -3615,19 +3595,19 @@
         "macro_bias": "bearish"
       },
       "sl_anchor_tf": "15m",
-      "entry_filled": false,
+      "entry_filled": true,
       "pending_bars": 10,
-      "status": "pending",
+      "status": "active",
       "created_ts": 1795968041764,
-      "filled_ts": null,
-      "mae_r": 0.0,
-      "mfe_r": 0.0,
+      "filled_ts": 1795976100000,
+      "mae_r": 0.4327125317941649,
+      "mfe_r": 0.32622040696537913,
       "resolution_logic_version": "1.1.0",
       "exit_model": "managed",
       "score_raw": 0.7817962215257422,
       "grade_raw": "A",
       "tg_message_id": 11041,
-      "_last_checked_t": 1795975200000,
+      "_last_checked_t": 1795976100000,
       "active_sl": 9.434224799999999,
       "be_armed": false,
       "partial_done": false,
@@ -3636,5 +3616,5 @@
     }
   ],
   "macro_events": [],
-  "last_run_ts": 1795976129368
+  "last_run_ts": 1795977039032
 }
