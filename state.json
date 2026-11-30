@@ -384,7 +384,7 @@
         "expired": 6
       },
       "Mean Reversion|pending": {
-        "dispatched": 27,
+        "dispatched": 28,
         "filled": 21,
         "expired": 6
       },
@@ -410,11 +410,11 @@
         "rejected": 284
       },
       "liquidity_sanity": {
-        "seen": 465,
+        "seen": 467,
         "rejected": 0
       },
       "dispatch_gate": {
-        "seen": 465,
+        "seen": 467,
         "rejected": 0
       }
     },
@@ -3673,8 +3673,54 @@
       "score_raw": 0.7548757626147165,
       "grade_raw": "A",
       "tg_message_id": 11087,
-      "_last_checked_t": 1796078700000,
+      "_last_checked_t": 1796079600000,
       "active_sl": 96.00399999999999,
+      "be_armed": false,
+      "partial_done": false,
+      "banked_r": 0.0,
+      "tp1_hit": false
+    },
+    {
+      "id": "SOL-Mean Reversion-1796080527662",
+      "symbol": "SOL",
+      "asset_class": "crypto",
+      "engine": "Mean Reversion",
+      "counter_trend": false,
+      "direction": "bearish",
+      "style": "intraday",
+      "entry_kind": "pending",
+      "entry": 72.36177240719663,
+      "sl": 72.92785500000001,
+      "tp1": 71.211,
+      "tp2": 71.142,
+      "rr1": 2.0328701532716504,
+      "rr2": 2.154760493792982,
+      "confidence": 0.4617825426714118,
+      "grade": "A",
+      "confluences": [
+        "1H Bollinger extreme",
+        "band-level entry"
+      ],
+      "regime_at_entry": {
+        "trend_strength": 16.163039821178664,
+        "volatility_pctl": 80.83333333333333,
+        "macro_bias": "bearish"
+      },
+      "sl_anchor_tf": "15m",
+      "entry_filled": false,
+      "pending_bars": 0,
+      "status": "pending",
+      "created_ts": 1796080527662,
+      "filled_ts": null,
+      "mae_r": 0.0,
+      "mfe_r": 0.0,
+      "resolution_logic_version": "1.1.0",
+      "exit_model": "managed",
+      "score_raw": 0.8159215938771058,
+      "grade_raw": "A+",
+      "tg_message_id": 11089,
+      "_last_checked_t": 1796078700000,
+      "active_sl": 72.92785500000001,
       "be_armed": false,
       "partial_done": false,
       "banked_r": 0.0,
@@ -3682,5 +3728,5 @@
     }
   ],
   "macro_events": [],
-  "last_run_ts": 1796079648280
+  "last_run_ts": 1796080527662
 }
