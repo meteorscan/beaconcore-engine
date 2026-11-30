@@ -320,6 +320,12 @@
         "wins": 0,
         "losses": 1,
         "sum_r": -1.0
+      },
+      "AAVE|range|intraday|Liquidity Sweep": {
+        "n": 1,
+        "wins": 0,
+        "losses": 1,
+        "sum_r": -1.0
       }
     },
     "calibration_buckets": {
@@ -329,9 +335,9 @@
         "sum_conf": 11.448521060775448
       },
       "Liquidity Sweep|A": {
-        "n": 19,
+        "n": 20,
         "wins": 7,
-        "sum_conf": 14.538036843047035
+        "sum_conf": 15.292912605661751
       },
       "Momentum|A+": {
         "n": 18,
@@ -375,7 +381,7 @@
     "fill_stats": {
       "Liquidity Sweep|pending": {
         "dispatched": 45,
-        "filled": 33,
+        "filled": 34,
         "expired": 11
       },
       "Momentum|pending": {
@@ -406,15 +412,15 @@
     },
     "filter_funnel": {
       "tp1_capped": {
-        "seen": 284,
-        "rejected": 284
+        "seen": 285,
+        "rejected": 285
       },
       "liquidity_sanity": {
-        "seen": 469,
+        "seen": 471,
         "rejected": 0
       },
       "dispatch_gate": {
-        "seen": 469,
+        "seen": 471,
         "rejected": 0
       }
     },
@@ -472,7 +478,7 @@
       },
       "AAVE": {
         "direction": "bearish",
-        "until_ts": 1794929400000
+        "until_ts": 1796085000000
       },
       "ETH": {
         "direction": "bearish",
@@ -3631,9 +3637,7 @@
       "exit_model": "managed",
       "tp1_hit": false,
       "resolution_logic_version": "1.1.0"
-    }
-  ],
-  "active_signals": [
+    },
     {
       "id": "AAVE-Liquidity Sweep-1796077837734",
       "symbol": "AAVE",
@@ -3641,45 +3645,34 @@
       "engine": "Liquidity Sweep",
       "counter_trend": false,
       "direction": "bearish",
-      "style": "intraday",
-      "entry_kind": "pending",
       "entry": 94.776568,
       "sl": 96.00399999999999,
       "tp1": 92.173,
       "tp2": 92.151,
-      "rr1": 2.121150499579618,
-      "rr2": 2.1390740994205917,
+      "r_realized": -1.0,
+      "mae_r": 1.232192088848924,
+      "mfe_r": 0.40129962393028223,
+      "forensic_category": "genuine_variance",
       "confidence": 0.5389157776241396,
       "grade": "A",
-      "confluences": [
-        "EQH/EQL sweep",
-        "OTE retracement entry"
-      ],
+      "grade_raw": "A",
+      "score_raw": 0.7548757626147165,
       "regime_at_entry": {
         "trend_strength": 11.45035844577198,
         "volatility_pctl": 66.66666666666667,
         "macro_bias": "bearish"
       },
-      "sl_anchor_tf": "15m",
-      "entry_filled": true,
-      "pending_bars": 0,
-      "status": "active",
-      "created_ts": 1796077837734,
-      "filled_ts": 1796076900000,
-      "mae_r": 0.884311310117386,
-      "mfe_r": 0.40129962393028223,
-      "resolution_logic_version": "1.1.0",
+      "regime_src": "entry",
+      "resolved_ts": 1796081400000,
+      "result": "loss",
+      "style": "intraday",
+      "entry_kind": "pending",
       "exit_model": "managed",
-      "score_raw": 0.7548757626147165,
-      "grade_raw": "A",
-      "tg_message_id": 11087,
-      "_last_checked_t": 1796080500000,
-      "active_sl": 96.00399999999999,
-      "be_armed": false,
-      "partial_done": false,
-      "banked_r": 0.0,
-      "tp1_hit": false
-    },
+      "tp1_hit": false,
+      "resolution_logic_version": "1.1.0"
+    }
+  ],
+  "active_signals": [
     {
       "id": "SOL-Mean Reversion-1796080527662",
       "symbol": "SOL",
@@ -3712,14 +3705,14 @@
       "status": "active",
       "created_ts": 1796080527662,
       "filled_ts": 1796079600000,
-      "mae_r": 0.40140360380644374,
+      "mae_r": 0.8271365322939762,
       "mfe_r": 0.9870863621321522,
       "resolution_logic_version": "1.1.0",
       "exit_model": "managed",
       "score_raw": 0.8159215938771058,
       "grade_raw": "A+",
       "tg_message_id": 11089,
-      "_last_checked_t": 1796080500000,
+      "_last_checked_t": 1796081400000,
       "active_sl": 72.92785500000001,
       "be_armed": false,
       "partial_done": false,
@@ -3728,5 +3721,5 @@
     }
   ],
   "macro_events": [],
-  "last_run_ts": 1796081436464
+  "last_run_ts": 1796082331880
 }
