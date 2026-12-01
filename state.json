@@ -423,15 +423,15 @@
     },
     "filter_funnel": {
       "tp1_capped": {
-        "seen": 341,
-        "rejected": 341
+        "seen": 343,
+        "rejected": 343
       },
       "liquidity_sanity": {
-        "seen": 540,
+        "seen": 542,
         "rejected": 0
       },
       "dispatch_gate": {
-        "seen": 540,
+        "seen": 542,
         "rejected": 0
       }
     },
@@ -3822,7 +3822,7 @@
       "score_raw": 0.8612270614839417,
       "grade_raw": "A+",
       "tg_message_id": 11098,
-      "_last_checked_t": 1796108400000,
+      "_last_checked_t": 1796109300000,
       "active_sl": 569.247,
       "be_armed": false,
       "partial_done": false,
@@ -3869,7 +3869,7 @@
       "score_raw": 0.8170916005509458,
       "grade_raw": "A+",
       "tg_message_id": 11099,
-      "_last_checked_t": 1796108400000,
+      "_last_checked_t": 1796109300000,
       "active_sl": 9.423213800000001,
       "be_armed": false,
       "partial_done": false,
@@ -3915,7 +3915,7 @@
       "score_raw": 0.7432158077650516,
       "grade_raw": "A",
       "tg_message_id": 11101,
-      "_last_checked_t": 1796108400000,
+      "_last_checked_t": 1796109300000,
       "active_sl": 0.060395300000000006,
       "be_armed": false,
       "partial_done": false,
@@ -3962,7 +3962,7 @@
       "score_raw": 0.8170106381591945,
       "grade_raw": "A+",
       "tg_message_id": 11102,
-      "_last_checked_t": 1796108400000,
+      "_last_checked_t": 1796109300000,
       "active_sl": 74.16050000000001,
       "be_armed": false,
       "partial_done": false,
@@ -4008,7 +4008,7 @@
       "score_raw": 0.7913185848746168,
       "grade_raw": "A",
       "tg_message_id": 11105,
-      "_last_checked_t": 1796108400000,
+      "_last_checked_t": 1796109300000,
       "active_sl": 1709.81,
       "be_armed": false,
       "partial_done": false,
@@ -4047,14 +4047,14 @@
       "status": "active",
       "created_ts": 1796102127552,
       "filled_ts": 1796105700000,
-      "mae_r": 0.28829539234187407,
+      "mae_r": 0.3571978150276166,
       "mfe_r": 0.26579492342261174,
       "resolution_logic_version": "1.1.0",
       "exit_model": "managed",
       "score_raw": 0.7938697006451139,
       "grade_raw": "A",
       "tg_message_id": 11106,
-      "_last_checked_t": 1796108400000,
+      "_last_checked_t": 1796109300000,
       "active_sl": 98.0137,
       "be_armed": false,
       "partial_done": false,
@@ -4063,5 +4063,5 @@
     }
   ],
   "macro_events": [],
-  "last_run_ts": 1796109329586
+  "last_run_ts": 1796110236064
 }
