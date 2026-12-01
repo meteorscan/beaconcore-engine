@@ -434,16 +434,16 @@
         "rejected": 354
       },
       "liquidity_sanity": {
-        "seen": 580,
+        "seen": 584,
         "rejected": 0
       },
       "dispatch_gate": {
-        "seen": 580,
-        "rejected": 34
+        "seen": 584,
+        "rejected": 38
       },
       "breaker_gate": {
         "seen": 0,
-        "rejected": 34
+        "rejected": 38
       }
     },
     "circuit_breaker": {
@@ -4032,7 +4032,7 @@
       "score_raw": 0.7432158077650516,
       "grade_raw": "A",
       "tg_message_id": 11101,
-      "_last_checked_t": 1796148900000,
+      "_last_checked_t": 1796149800000,
       "active_sl": 0.05969435953933268,
       "be_armed": true,
       "partial_done": true,
@@ -4074,14 +4074,14 @@
       "status": "active",
       "created_ts": 1796136330788,
       "filled_ts": 1796136300000,
-      "mae_r": 0.5892969532441354,
+      "mae_r": 0.7946429167133131,
       "mfe_r": 0.7984562728002651,
       "resolution_logic_version": "1.1.0",
       "exit_model": "managed",
       "score_raw": 0.8069417191546742,
       "grade_raw": "A+",
       "tg_message_id": 11135,
-      "_last_checked_t": 1796148900000,
+      "_last_checked_t": 1796149800000,
       "active_sl": 99.114015,
       "be_armed": false,
       "partial_done": false,
@@ -4128,7 +4128,7 @@
       "score_raw": 0.7994199155827757,
       "grade_raw": "A",
       "tg_message_id": 11137,
-      "_last_checked_t": 1796148900000,
+      "_last_checked_t": 1796149800000,
       "active_sl": 569.21865,
       "be_armed": false,
       "partial_done": false,
@@ -4137,5 +4137,5 @@
     }
   ],
   "macro_events": [],
-  "last_run_ts": 1796149840438
+  "last_run_ts": 1796150741156
 }
