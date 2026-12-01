@@ -332,6 +332,13 @@
         "wins": 0,
         "losses": 1,
         "sum_r": -1.0
+      },
+      "BNB|range|intraday|Range Trading": {
+        "n": 1,
+        "wins": 0,
+        "losses": 0,
+        "sum_r": 0.0,
+        "breakeven": 1
       }
     },
     "calibration_buckets": {
@@ -356,9 +363,9 @@
         "sum_conf": 16.776885896033676
       },
       "Range Trading|A+": {
-        "n": 2,
+        "n": 3,
         "wins": 1,
-        "sum_conf": 1.7192679206244001
+        "sum_conf": 2.580494982108342
       },
       "Reversal|A": {
         "n": 9,
@@ -387,7 +394,7 @@
       }
     },
     "forensic_counts": {
-      "breakeven_exit": 5
+      "breakeven_exit": 6
     },
     "fill_stats": {
       "Liquidity Sweep|pending": {
@@ -406,13 +413,13 @@
         "expired": 6
       },
       "Reversal|pending": {
-        "dispatched": 31,
+        "dispatched": 33,
         "filled": 20,
         "expired": 10
       },
       "Range Trading|pending": {
         "dispatched": 5,
-        "filled": 3,
+        "filled": 4,
         "expired": 1
       },
       "Breaker Block|pending": {
@@ -423,20 +430,20 @@
     },
     "filter_funnel": {
       "tp1_capped": {
-        "seen": 346,
-        "rejected": 346
+        "seen": 354,
+        "rejected": 354
       },
       "liquidity_sanity": {
-        "seen": 547,
+        "seen": 555,
         "rejected": 0
       },
       "dispatch_gate": {
-        "seen": 547,
-        "rejected": 4
+        "seen": 555,
+        "rejected": 9
       },
       "breaker_gate": {
         "seen": 0,
-        "rejected": 4
+        "rejected": 9
       }
     },
     "circuit_breaker": {
@@ -3917,9 +3924,7 @@
       "exit_model": "managed",
       "tp1_hit": true,
       "resolution_logic_version": "1.1.0"
-    }
-  ],
-  "active_signals": [
+    },
     {
       "id": "BNB-Range Trading-1796094056944",
       "symbol": "BNB",
@@ -3927,46 +3932,34 @@
       "engine": "Range Trading",
       "counter_trend": false,
       "direction": "bearish",
-      "style": "intraday",
-      "entry_kind": "pending",
       "entry": 563.4,
       "sl": 569.247,
       "tp1": 544.24,
       "tp2": 544.12,
-      "rr1": 3.2768941337438062,
-      "rr2": 3.2974174790490918,
+      "r_realized": 0.0,
+      "mae_r": 0.8978963571062114,
+      "mfe_r": 1.135625106892425,
+      "forensic_category": "breakeven_exit",
       "confidence": 0.8612270614839417,
       "grade": "A+",
-      "confluences": [
-        "range extreme rejection",
-        "range-boundary entry"
-      ],
+      "grade_raw": "A+",
+      "score_raw": 0.8612270614839417,
       "regime_at_entry": {
         "trend_strength": 12.700382931959057,
         "volatility_pctl": 84.16666666666667,
         "macro_bias": "bearish"
       },
-      "sl_anchor_tf": "1h",
-      "entry_filled": true,
-      "pending_bars": 0,
-      "status": "active",
-      "created_ts": 1796094056944,
-      "filled_ts": 1796093100000,
-      "mae_r": 0.8978963571062114,
-      "mfe_r": 1.135625106892425,
-      "resolution_logic_version": "1.1.0",
+      "regime_src": "entry",
+      "resolved_ts": 1796136300000,
+      "result": "breakeven",
+      "style": "intraday",
+      "entry_kind": "pending",
       "exit_model": "managed",
-      "score_raw": 0.8612270614839417,
-      "grade_raw": "A+",
-      "tg_message_id": 11098,
-      "_last_checked_t": 1796135400000,
-      "active_sl": 562.89294,
-      "be_armed": true,
-      "partial_done": false,
-      "banked_r": 0.0,
       "tp1_hit": false,
-      "be_ts": 1796135400000
-    },
+      "resolution_logic_version": "1.1.0"
+    }
+  ],
+  "active_signals": [
     {
       "id": "DOGE-Mean Reversion-1796094927949",
       "symbol": "DOGE",
@@ -4006,7 +3999,7 @@
       "score_raw": 0.7432158077650516,
       "grade_raw": "A",
       "tg_message_id": 11101,
-      "_last_checked_t": 1796135400000,
+      "_last_checked_t": 1796136300000,
       "active_sl": 0.05969435953933268,
       "be_armed": true,
       "partial_done": true,
@@ -4043,20 +4036,114 @@
         "macro_bias": "bearish"
       },
       "sl_anchor_tf": "15m",
-      "entry_filled": false,
-      "pending_bars": 0,
-      "status": "pending",
+      "entry_filled": true,
+      "pending_bars": 1,
+      "status": "active",
       "created_ts": 1796136330788,
-      "filled_ts": null,
-      "mae_r": 0.0,
-      "mfe_r": 0.0,
+      "filled_ts": 1796136300000,
+      "mae_r": 0.40248401896893116,
+      "mfe_r": 0.39147095170071095,
       "resolution_logic_version": "1.1.0",
       "exit_model": "managed",
       "score_raw": 0.8069417191546742,
       "grade_raw": "A+",
       "tg_message_id": 11135,
-      "_last_checked_t": 1796134500000,
+      "_last_checked_t": 1796136300000,
       "active_sl": 99.114015,
+      "be_armed": false,
+      "partial_done": false,
+      "banked_r": 0.0,
+      "tp1_hit": false
+    },
+    {
+      "id": "BNB-Reversal-1796137249321",
+      "symbol": "BNB",
+      "asset_class": "crypto",
+      "engine": "Reversal",
+      "counter_trend": false,
+      "direction": "bearish",
+      "style": "intraday",
+      "entry_kind": "pending",
+      "entry": 563.92672,
+      "sl": 569.21865,
+      "tp1": 552.284474,
+      "tp2": 552.265,
+      "rr1": 2.2,
+      "rr2": 2.203679942856407,
+      "confidence": 0.7994199155827757,
+      "grade": "A",
+      "confluences": [
+        "1H liquidity sweep",
+        "15M CHoCH",
+        "OTE retracement entry"
+      ],
+      "regime_at_entry": {
+        "trend_strength": 22.941791305457965,
+        "volatility_pctl": 65.0,
+        "macro_bias": "bearish"
+      },
+      "sl_anchor_tf": "15m",
+      "entry_filled": false,
+      "pending_bars": 0,
+      "status": "pending",
+      "created_ts": 1796137249321,
+      "filled_ts": null,
+      "mae_r": 0.0,
+      "mfe_r": 0.0,
+      "resolution_logic_version": "1.1.0",
+      "exit_model": "managed",
+      "score_raw": 0.7994199155827757,
+      "grade_raw": "A",
+      "tg_message_id": 11137,
+      "_last_checked_t": 1796135400000,
+      "active_sl": 569.21865,
+      "be_armed": false,
+      "partial_done": false,
+      "banked_r": 0.0,
+      "tp1_hit": false
+    },
+    {
+      "id": "SOL-Reversal-1796137249321",
+      "symbol": "SOL",
+      "asset_class": "crypto",
+      "engine": "Reversal",
+      "counter_trend": false,
+      "direction": "bearish",
+      "style": "intraday",
+      "entry_kind": "pending",
+      "entry": 73.733272,
+      "sl": 74.331,
+      "tp1": 72.4182704,
+      "tp2": 71.9175,
+      "rr1": 2.2,
+      "rr2": 3.037789763905965,
+      "confidence": 0.7529100579207405,
+      "grade": "A",
+      "confluences": [
+        "1H liquidity sweep",
+        "15M CHoCH",
+        "OTE retracement entry"
+      ],
+      "regime_at_entry": {
+        "trend_strength": 30.208693282474258,
+        "volatility_pctl": 61.666666666666664,
+        "macro_bias": "bearish"
+      },
+      "sl_anchor_tf": "15m",
+      "entry_filled": false,
+      "pending_bars": 0,
+      "status": "pending",
+      "created_ts": 1796137249321,
+      "filled_ts": null,
+      "mae_r": 0.0,
+      "mfe_r": 0.0,
+      "resolution_logic_version": "1.1.0",
+      "exit_model": "managed",
+      "score_raw": 0.7529100579207405,
+      "grade_raw": "A",
+      "tg_message_id": 11138,
+      "_last_checked_t": 1796135400000,
+      "active_sl": 74.331,
       "be_armed": false,
       "partial_done": false,
       "banked_r": 0.0,
@@ -4064,5 +4151,5 @@
     }
   ],
   "macro_events": [],
-  "last_run_ts": 1796136330788
+  "last_run_ts": 1796137249321
 }
