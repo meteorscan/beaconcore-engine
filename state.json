@@ -3856,7 +3856,7 @@
       "score_raw": 0.8612270614839417,
       "grade_raw": "A+",
       "tg_message_id": 11098,
-      "_last_checked_t": 1796115600000,
+      "_last_checked_t": 1796116500000,
       "active_sl": 569.247,
       "be_armed": false,
       "partial_done": false,
@@ -3903,7 +3903,7 @@
       "score_raw": 0.8170916005509458,
       "grade_raw": "A+",
       "tg_message_id": 11099,
-      "_last_checked_t": 1796115600000,
+      "_last_checked_t": 1796116500000,
       "active_sl": 9.423213800000001,
       "be_armed": false,
       "partial_done": false,
@@ -3949,7 +3949,7 @@
       "score_raw": 0.7432158077650516,
       "grade_raw": "A",
       "tg_message_id": 11101,
-      "_last_checked_t": 1796115600000,
+      "_last_checked_t": 1796116500000,
       "active_sl": 0.05969435953933268,
       "be_armed": true,
       "partial_done": true,
@@ -3998,7 +3998,7 @@
       "score_raw": 0.8170106381591945,
       "grade_raw": "A+",
       "tg_message_id": 11102,
-      "_last_checked_t": 1796115600000,
+      "_last_checked_t": 1796116500000,
       "active_sl": 74.16050000000001,
       "be_armed": false,
       "partial_done": false,
@@ -4044,7 +4044,7 @@
       "score_raw": 0.7938697006451139,
       "grade_raw": "A",
       "tg_message_id": 11106,
-      "_last_checked_t": 1796115600000,
+      "_last_checked_t": 1796116500000,
       "active_sl": 98.0137,
       "be_armed": false,
       "partial_done": false,
@@ -4053,5 +4053,5 @@
     }
   ],
   "macro_events": [],
-  "last_run_ts": 1796116532493
+  "last_run_ts": 1796117438155
 }
