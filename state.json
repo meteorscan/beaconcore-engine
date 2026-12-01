@@ -412,15 +412,15 @@
     },
     "filter_funnel": {
       "tp1_capped": {
-        "seen": 296,
-        "rejected": 296
+        "seen": 297,
+        "rejected": 297
       },
       "liquidity_sanity": {
-        "seen": 489,
+        "seen": 491,
         "rejected": 0
       },
       "dispatch_gate": {
-        "seen": 489,
+        "seen": 491,
         "rejected": 0
       }
     },
@@ -3705,14 +3705,14 @@
       "status": "active",
       "created_ts": 1796080527662,
       "filled_ts": 1796079600000,
-      "mae_r": 0.8271365322939762,
+      "mae_r": 0.9013306526113085,
       "mfe_r": 0.9870863621321522,
       "resolution_logic_version": "1.1.0",
       "exit_model": "managed",
       "score_raw": 0.8159215938771058,
       "grade_raw": "A+",
       "tg_message_id": 11089,
-      "_last_checked_t": 1796089500000,
+      "_last_checked_t": 1796090400000,
       "active_sl": 72.92785500000001,
       "be_armed": false,
       "partial_done": false,
@@ -3746,19 +3746,19 @@
         "macro_bias": "bearish"
       },
       "sl_anchor_tf": "1h",
-      "entry_filled": false,
+      "entry_filled": true,
       "pending_bars": 9,
-      "status": "pending",
+      "status": "active",
       "created_ts": 1796083252100,
-      "filled_ts": null,
-      "mae_r": 0.0,
-      "mfe_r": 0.0,
+      "filled_ts": 1796090400000,
+      "mae_r": 0.12277914199045907,
+      "mfe_r": 0.7973421926910357,
       "resolution_logic_version": "1.1.0",
       "exit_model": "managed",
       "score_raw": 0.7744023571984745,
       "grade_raw": "A",
       "tg_message_id": 11091,
-      "_last_checked_t": 1796089500000,
+      "_last_checked_t": 1796090400000,
       "active_sl": 0.0603843,
       "be_armed": false,
       "partial_done": false,
@@ -3797,14 +3797,14 @@
       "status": "active",
       "created_ts": 1796086846111,
       "filled_ts": 1796085900000,
-      "mae_r": 0.1536857391466184,
+      "mae_r": 0.3366296113235731,
       "mfe_r": 0.4436657739181159,
       "resolution_logic_version": "1.1.0",
       "exit_model": "managed",
       "score_raw": 0.8173769233919572,
       "grade_raw": "A+",
       "tg_message_id": 11092,
-      "_last_checked_t": 1796089500000,
+      "_last_checked_t": 1796090400000,
       "active_sl": 96.468,
       "be_armed": false,
       "partial_done": false,
@@ -3813,5 +3813,5 @@
     }
   ],
   "macro_events": [],
-  "last_run_ts": 1796090456081
+  "last_run_ts": 1796091329231
 }
