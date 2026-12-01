@@ -206,10 +206,10 @@
         "sum_r": -2.0
       },
       "ETH|range|intraday|Mean Reversion": {
-        "n": 1,
+        "n": 2,
         "wins": 0,
-        "losses": 1,
-        "sum_r": -1.0
+        "losses": 2,
+        "sum_r": -2.0
       },
       "DOGE|range|intraday|Reversal": {
         "n": 1,
@@ -371,9 +371,9 @@
         "sum_conf": 9.014857757229738
       },
       "Mean Reversion|A": {
-        "n": 3,
+        "n": 4,
         "wins": 0,
-        "sum_conf": 2.299169509678214
+        "sum_conf": 3.0904880945528306
       },
       "Breaker Block|A": {
         "n": 1,
@@ -402,7 +402,7 @@
       },
       "Mean Reversion|pending": {
         "dispatched": 31,
-        "filled": 23,
+        "filled": 24,
         "expired": 6
       },
       "Reversal|pending": {
@@ -494,7 +494,7 @@
       },
       "ETH": {
         "direction": "bearish",
-        "until_ts": 1795353300000
+        "until_ts": 1796115600000
       },
       "XRP": {
         "direction": "bearish",
@@ -3781,6 +3781,39 @@
       "exit_model": "managed",
       "tp1_hit": false,
       "resolution_logic_version": "1.1.0"
+    },
+    {
+      "id": "ETH-Mean Reversion-1796101246063",
+      "symbol": "ETH",
+      "asset_class": "crypto",
+      "engine": "Mean Reversion",
+      "counter_trend": false,
+      "direction": "bearish",
+      "entry": 1698.6530441707052,
+      "sl": 1709.81,
+      "tp1": 1674.107741346257,
+      "tp2": 1661.1,
+      "r_realized": -1.0,
+      "mae_r": 1.2411051940294457,
+      "mfe_r": 0.8383150667449178,
+      "forensic_category": "correct_read_poor_rr",
+      "confidence": 0.7913185848746168,
+      "grade": "A",
+      "grade_raw": "A",
+      "score_raw": 0.7913185848746168,
+      "regime_at_entry": {
+        "trend_strength": 19.671903727733667,
+        "volatility_pctl": 92.5,
+        "macro_bias": "bearish"
+      },
+      "regime_src": "entry",
+      "resolved_ts": 1796112000000,
+      "result": "loss",
+      "style": "intraday",
+      "entry_kind": "pending",
+      "exit_model": "managed",
+      "tp1_hit": false,
+      "resolution_logic_version": "1.1.0"
     }
   ],
   "active_signals": [
@@ -3823,7 +3856,7 @@
       "score_raw": 0.8612270614839417,
       "grade_raw": "A+",
       "tg_message_id": 11098,
-      "_last_checked_t": 1796111100000,
+      "_last_checked_t": 1796112000000,
       "active_sl": 569.247,
       "be_armed": false,
       "partial_done": false,
@@ -3863,14 +3896,14 @@
       "status": "active",
       "created_ts": 1796094056944,
       "filled_ts": 1796103000000,
-      "mae_r": 0.41431309270990135,
+      "mae_r": 0.5370495066896844,
       "mfe_r": 0.2624262173988469,
       "resolution_logic_version": "1.1.0",
       "exit_model": "managed",
       "score_raw": 0.8170916005509458,
       "grade_raw": "A+",
       "tg_message_id": 11099,
-      "_last_checked_t": 1796111100000,
+      "_last_checked_t": 1796112000000,
       "active_sl": 9.423213800000001,
       "be_armed": false,
       "partial_done": false,
@@ -3916,7 +3949,7 @@
       "score_raw": 0.7432158077650516,
       "grade_raw": "A",
       "tg_message_id": 11101,
-      "_last_checked_t": 1796111100000,
+      "_last_checked_t": 1796112000000,
       "active_sl": 0.060395300000000006,
       "be_armed": false,
       "partial_done": false,
@@ -3963,54 +3996,8 @@
       "score_raw": 0.8170106381591945,
       "grade_raw": "A+",
       "tg_message_id": 11102,
-      "_last_checked_t": 1796111100000,
+      "_last_checked_t": 1796112000000,
       "active_sl": 74.16050000000001,
-      "be_armed": false,
-      "partial_done": false,
-      "banked_r": 0.0,
-      "tp1_hit": false
-    },
-    {
-      "id": "ETH-Mean Reversion-1796101246063",
-      "symbol": "ETH",
-      "asset_class": "crypto",
-      "engine": "Mean Reversion",
-      "counter_trend": false,
-      "direction": "bearish",
-      "style": "intraday",
-      "entry_kind": "pending",
-      "entry": 1698.6530441707052,
-      "sl": 1709.81,
-      "tp1": 1674.107741346257,
-      "tp2": 1661.1,
-      "rr1": 2.2,
-      "rr2": 3.3658862457896177,
-      "confidence": 0.7913185848746168,
-      "grade": "A",
-      "confluences": [
-        "1H Bollinger extreme",
-        "band-level entry"
-      ],
-      "regime_at_entry": {
-        "trend_strength": 19.671903727733667,
-        "volatility_pctl": 92.5,
-        "macro_bias": "bearish"
-      },
-      "sl_anchor_tf": "15m",
-      "entry_filled": true,
-      "pending_bars": 0,
-      "status": "active",
-      "created_ts": 1796101246063,
-      "filled_ts": 1796100300000,
-      "mae_r": 0.5688788166239416,
-      "mfe_r": 0.8383150667449178,
-      "resolution_logic_version": "1.1.0",
-      "exit_model": "managed",
-      "score_raw": 0.7913185848746168,
-      "grade_raw": "A",
-      "tg_message_id": 11105,
-      "_last_checked_t": 1796111100000,
-      "active_sl": 1709.81,
       "be_armed": false,
       "partial_done": false,
       "banked_r": 0.0,
@@ -4048,14 +4035,14 @@
       "status": "active",
       "created_ts": 1796102127552,
       "filled_ts": 1796105700000,
-      "mae_r": 0.47107820807765877,
+      "mae_r": 0.7820960882563487,
       "mfe_r": 0.26579492342261174,
       "resolution_logic_version": "1.1.0",
       "exit_model": "managed",
       "score_raw": 0.7938697006451139,
       "grade_raw": "A",
       "tg_message_id": 11106,
-      "_last_checked_t": 1796111100000,
+      "_last_checked_t": 1796112000000,
       "active_sl": 98.0137,
       "be_armed": false,
       "partial_done": false,
@@ -4064,5 +4051,5 @@
     }
   ],
   "macro_events": [],
-  "last_run_ts": 1796112043535
+  "last_run_ts": 1796112932180
 }
