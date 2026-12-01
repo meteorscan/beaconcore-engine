@@ -434,16 +434,16 @@
         "rejected": 354
       },
       "liquidity_sanity": {
-        "seen": 557,
+        "seen": 560,
         "rejected": 0
       },
       "dispatch_gate": {
-        "seen": 557,
-        "rejected": 11
+        "seen": 560,
+        "rejected": 14
       },
       "breaker_gate": {
         "seen": 0,
-        "rejected": 11
+        "rejected": 14
       }
     },
     "circuit_breaker": {
@@ -3999,7 +3999,7 @@
       "score_raw": 0.7432158077650516,
       "grade_raw": "A",
       "tg_message_id": 11101,
-      "_last_checked_t": 1796138100000,
+      "_last_checked_t": 1796139000000,
       "active_sl": 0.05969435953933268,
       "be_armed": true,
       "partial_done": true,
@@ -4048,7 +4048,7 @@
       "score_raw": 0.8069417191546742,
       "grade_raw": "A+",
       "tg_message_id": 11135,
-      "_last_checked_t": 1796138100000,
+      "_last_checked_t": 1796139000000,
       "active_sl": 99.114015,
       "be_armed": false,
       "partial_done": false,
@@ -4095,7 +4095,7 @@
       "score_raw": 0.7994199155827757,
       "grade_raw": "A",
       "tg_message_id": 11137,
-      "_last_checked_t": 1796138100000,
+      "_last_checked_t": 1796139000000,
       "active_sl": 569.21865,
       "be_armed": false,
       "partial_done": false,
@@ -4142,7 +4142,7 @@
       "score_raw": 0.7529100579207405,
       "grade_raw": "A",
       "tg_message_id": 11138,
-      "_last_checked_t": 1796138100000,
+      "_last_checked_t": 1796139000000,
       "active_sl": 73.6669120552,
       "be_armed": true,
       "partial_done": true,
@@ -4153,5 +4153,5 @@
     }
   ],
   "macro_events": [],
-  "last_run_ts": 1796139040473
+  "last_run_ts": 1796139932236
 }
