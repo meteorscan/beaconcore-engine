@@ -91,10 +91,10 @@
         "sum_r": 1.6500000000000001
       },
       "AAVE|trend|intraday|Liquidity Sweep": {
-        "n": 1,
+        "n": 2,
         "wins": 0,
-        "losses": 1,
-        "sum_r": -1.0
+        "losses": 2,
+        "sum_r": -2.0
       },
       "TAO|range|intraday|Mean Reversion": {
         "n": 2,
@@ -341,9 +341,9 @@
         "sum_conf": 11.448521060775448
       },
       "Liquidity Sweep|A": {
-        "n": 20,
+        "n": 21,
         "wins": 7,
-        "sum_conf": 15.292912605661751
+        "sum_conf": 16.086782306306866
       },
       "Momentum|A+": {
         "n": 18,
@@ -392,7 +392,7 @@
     "fill_stats": {
       "Liquidity Sweep|pending": {
         "dispatched": 48,
-        "filled": 34,
+        "filled": 35,
         "expired": 11
       },
       "Momentum|pending": {
@@ -436,9 +436,9 @@
       }
     },
     "circuit_breaker": {
-      "tripped": false,
-      "tripped_ts": null,
-      "reason": null
+      "tripped": true,
+      "tripped_ts": 1796118335653,
+      "reason": "win_rate=0.37 profit_factor=0.79 vs baseline wr=0.42 pf=1.35"
     },
     "governor": {
       "last_adjust_ts": 0
@@ -490,7 +490,7 @@
       },
       "AAVE": {
         "direction": "bearish",
-        "until_ts": 1796094900000
+        "until_ts": 1796121000000
       },
       "ETH": {
         "direction": "bearish",
@@ -3814,6 +3814,39 @@
       "exit_model": "managed",
       "tp1_hit": false,
       "resolution_logic_version": "1.1.0"
+    },
+    {
+      "id": "AAVE-Liquidity Sweep-1796102127552",
+      "symbol": "AAVE",
+      "asset_class": "crypto",
+      "engine": "Liquidity Sweep",
+      "counter_trend": false,
+      "direction": "bearish",
+      "entry": 96.968744,
+      "sl": 98.0137,
+      "tp1": 94.6698408,
+      "tp2": 94.653,
+      "r_realized": -1.0,
+      "mae_r": 1.2002955148350736,
+      "mfe_r": 0.26579492342261174,
+      "forensic_category": "confidence_miscalibration",
+      "confidence": 0.5402298717050488,
+      "grade": "A",
+      "grade_raw": "A",
+      "score_raw": 0.7938697006451139,
+      "regime_at_entry": {
+        "trend_strength": 26.476826833081127,
+        "volatility_pctl": 97.5,
+        "macro_bias": "bearish"
+      },
+      "regime_src": "entry",
+      "resolved_ts": 1796117400000,
+      "result": "loss",
+      "style": "intraday",
+      "entry_kind": "pending",
+      "exit_model": "managed",
+      "tp1_hit": false,
+      "resolution_logic_version": "1.1.0"
     }
   ],
   "active_signals": [
@@ -3856,7 +3889,7 @@
       "score_raw": 0.8612270614839417,
       "grade_raw": "A+",
       "tg_message_id": 11098,
-      "_last_checked_t": 1796116500000,
+      "_last_checked_t": 1796117400000,
       "active_sl": 569.247,
       "be_armed": false,
       "partial_done": false,
@@ -3903,7 +3936,7 @@
       "score_raw": 0.8170916005509458,
       "grade_raw": "A+",
       "tg_message_id": 11099,
-      "_last_checked_t": 1796116500000,
+      "_last_checked_t": 1796117400000,
       "active_sl": 9.423213800000001,
       "be_armed": false,
       "partial_done": false,
@@ -3949,7 +3982,7 @@
       "score_raw": 0.7432158077650516,
       "grade_raw": "A",
       "tg_message_id": 11101,
-      "_last_checked_t": 1796116500000,
+      "_last_checked_t": 1796117400000,
       "active_sl": 0.05969435953933268,
       "be_armed": true,
       "partial_done": true,
@@ -3991,61 +4024,15 @@
       "status": "active",
       "created_ts": 1796096730734,
       "filled_ts": 1796100300000,
-      "mae_r": 0.3593479490563778,
+      "mae_r": 0.5521863590393906,
       "mfe_r": 0.7948256455087053,
       "resolution_logic_version": "1.1.0",
       "exit_model": "managed",
       "score_raw": 0.8170106381591945,
       "grade_raw": "A+",
       "tg_message_id": 11102,
-      "_last_checked_t": 1796116500000,
+      "_last_checked_t": 1796117400000,
       "active_sl": 74.16050000000001,
-      "be_armed": false,
-      "partial_done": false,
-      "banked_r": 0.0,
-      "tp1_hit": false
-    },
-    {
-      "id": "AAVE-Liquidity Sweep-1796102127552",
-      "symbol": "AAVE",
-      "asset_class": "crypto",
-      "engine": "Liquidity Sweep",
-      "counter_trend": false,
-      "direction": "bearish",
-      "style": "intraday",
-      "entry_kind": "pending",
-      "entry": 96.968744,
-      "sl": 98.0137,
-      "tp1": 94.6698408,
-      "tp2": 94.653,
-      "rr1": 2.2,
-      "rr2": 2.2161162766661917,
-      "confidence": 0.5402298717050488,
-      "grade": "A",
-      "confluences": [
-        "EQH/EQL sweep",
-        "OTE retracement entry"
-      ],
-      "regime_at_entry": {
-        "trend_strength": 26.476826833081127,
-        "volatility_pctl": 97.5,
-        "macro_bias": "bearish"
-      },
-      "sl_anchor_tf": "15m",
-      "entry_filled": true,
-      "pending_bars": 5,
-      "status": "active",
-      "created_ts": 1796102127552,
-      "filled_ts": 1796105700000,
-      "mae_r": 0.7820960882563487,
-      "mfe_r": 0.26579492342261174,
-      "resolution_logic_version": "1.1.0",
-      "exit_model": "managed",
-      "score_raw": 0.7938697006451139,
-      "grade_raw": "A",
-      "tg_message_id": 11106,
-      "_last_checked_t": 1796116500000,
-      "active_sl": 98.0137,
       "be_armed": false,
       "partial_done": false,
       "banked_r": 0.0,
@@ -4053,5 +4040,5 @@
     }
   ],
   "macro_events": [],
-  "last_run_ts": 1796117438155
+  "last_run_ts": 1796118334589
 }
