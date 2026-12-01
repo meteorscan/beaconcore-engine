@@ -430,20 +430,20 @@
     },
     "filter_funnel": {
       "tp1_capped": {
-        "seen": 354,
-        "rejected": 354
+        "seen": 355,
+        "rejected": 355
       },
       "liquidity_sanity": {
-        "seen": 586,
+        "seen": 587,
         "rejected": 0
       },
       "dispatch_gate": {
-        "seen": 586,
-        "rejected": 40
+        "seen": 587,
+        "rejected": 41
       },
       "breaker_gate": {
         "seen": 0,
-        "rejected": 40
+        "rejected": 41
       }
     },
     "circuit_breaker": {
@@ -4093,5 +4093,5 @@
   ],
   "active_signals": [],
   "macro_events": [],
-  "last_run_ts": 1796166044634
+  "last_run_ts": 1796166936530
 }
