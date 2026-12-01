@@ -78,10 +78,10 @@
         "sum_r": 1.5924481952998266
       },
       "AAVE|range|intraday|Mean Reversion": {
-        "n": 5,
+        "n": 6,
         "wins": 3,
-        "losses": 1,
-        "sum_r": 0.6215209644519372,
+        "losses": 2,
+        "sum_r": -0.37847903554806284,
         "breakeven": 1
       },
       "SOL|range|intraday|Range Trading": {
@@ -127,10 +127,10 @@
         "sum_r": -1.45
       },
       "SOL|range|intraday|Mean Reversion": {
-        "n": 2,
+        "n": 3,
         "wins": 1,
-        "losses": 0,
-        "sum_r": 1.6500000000000001,
+        "losses": 1,
+        "sum_r": 0.6500000000000001,
         "breakeven": 1
       },
       "XRP|range|intraday|Reversal": {
@@ -326,6 +326,12 @@
         "wins": 0,
         "losses": 1,
         "sum_r": -1.0
+      },
+      "DOGE|range|intraday|Range Trading": {
+        "n": 1,
+        "wins": 0,
+        "losses": 1,
+        "sum_r": -1.0
       }
     },
     "calibration_buckets": {
@@ -345,9 +351,9 @@
         "sum_conf": 15.37898767779657
       },
       "Mean Reversion|A+": {
-        "n": 18,
+        "n": 20,
         "wins": 3,
-        "sum_conf": 15.143587378764614
+        "sum_conf": 16.776885896033676
       },
       "Range Trading|A+": {
         "n": 2,
@@ -373,6 +379,11 @@
         "n": 1,
         "wins": 1,
         "sum_conf": 0.7372176761205651
+      },
+      "Range Trading|A": {
+        "n": 1,
+        "wins": 0,
+        "sum_conf": 0.7744023571984745
       }
     },
     "forensic_counts": {
@@ -391,7 +402,7 @@
       },
       "Mean Reversion|pending": {
         "dispatched": 29,
-        "filled": 21,
+        "filled": 23,
         "expired": 6
       },
       "Reversal|pending": {
@@ -401,7 +412,7 @@
       },
       "Range Trading|pending": {
         "dispatched": 4,
-        "filled": 2,
+        "filled": 3,
         "expired": 1
       },
       "Breaker Block|pending": {
@@ -412,15 +423,15 @@
     },
     "filter_funnel": {
       "tp1_capped": {
-        "seen": 297,
-        "rejected": 297
+        "seen": 298,
+        "rejected": 298
       },
       "liquidity_sanity": {
-        "seen": 491,
+        "seen": 492,
         "rejected": 0
       },
       "dispatch_gate": {
-        "seen": 491,
+        "seen": 492,
         "rejected": 0
       }
     },
@@ -458,7 +469,7 @@
     "symbol_cooldown": {
       "DOGE": {
         "direction": "bearish",
-        "until_ts": 1796079600000
+        "until_ts": 1796094900000
       },
       "BNB": {
         "direction": "bearish",
@@ -470,7 +481,7 @@
       },
       "SOL": {
         "direction": "bearish",
-        "until_ts": 1795979700000
+        "until_ts": 1796094900000
       },
       "TAO": {
         "direction": "bearish",
@@ -478,7 +489,7 @@
       },
       "AAVE": {
         "direction": "bearish",
-        "until_ts": 1796085000000
+        "until_ts": 1796094900000
       },
       "ETH": {
         "direction": "bearish",
@@ -3670,9 +3681,7 @@
       "exit_model": "managed",
       "tp1_hit": false,
       "resolution_logic_version": "1.1.0"
-    }
-  ],
-  "active_signals": [
+    },
     {
       "id": "SOL-Mean Reversion-1796080527662",
       "symbol": "SOL",
@@ -3680,44 +3689,31 @@
       "engine": "Mean Reversion",
       "counter_trend": false,
       "direction": "bearish",
-      "style": "intraday",
-      "entry_kind": "pending",
       "entry": 72.36177240719663,
       "sl": 72.92785500000001,
       "tp1": 71.211,
       "tp2": 71.142,
-      "rr1": 2.0328701532716504,
-      "rr2": 2.154760493792982,
+      "r_realized": -1.0,
+      "mae_r": 2.3322172587312373,
+      "mfe_r": 0.9870863621321522,
+      "forensic_category": "correct_read_poor_rr",
       "confidence": 0.4617825426714118,
       "grade": "A",
-      "confluences": [
-        "1H Bollinger extreme",
-        "band-level entry"
-      ],
+      "grade_raw": "A+",
+      "score_raw": 0.8159215938771058,
       "regime_at_entry": {
         "trend_strength": 16.163039821178664,
         "volatility_pctl": 80.83333333333333,
         "macro_bias": "bearish"
       },
-      "sl_anchor_tf": "15m",
-      "entry_filled": true,
-      "pending_bars": 0,
-      "status": "active",
-      "created_ts": 1796080527662,
-      "filled_ts": 1796079600000,
-      "mae_r": 0.9013306526113085,
-      "mfe_r": 0.9870863621321522,
-      "resolution_logic_version": "1.1.0",
+      "regime_src": "entry",
+      "resolved_ts": 1796091300000,
+      "result": "loss",
+      "style": "intraday",
+      "entry_kind": "pending",
       "exit_model": "managed",
-      "score_raw": 0.8159215938771058,
-      "grade_raw": "A+",
-      "tg_message_id": 11089,
-      "_last_checked_t": 1796090400000,
-      "active_sl": 72.92785500000001,
-      "be_armed": false,
-      "partial_done": false,
-      "banked_r": 0.0,
-      "tp1_hit": false
+      "tp1_hit": false,
+      "resolution_logic_version": "1.1.0"
     },
     {
       "id": "DOGE-Range Trading-1796083252100",
@@ -3726,44 +3722,31 @@
       "engine": "Range Trading",
       "counter_trend": false,
       "direction": "bearish",
-      "style": "intraday",
-      "entry_kind": "pending",
       "entry": 0.059692,
       "sl": 0.0603843,
       "tp1": 0.05816894,
       "tp2": 0.05773,
-      "rr1": 2.2,
-      "rr2": 2.834031489238778,
+      "r_realized": -1.0,
+      "mae_r": 1.2797919976888605,
+      "mfe_r": 0.7973421926910357,
+      "forensic_category": "genuine_variance",
       "confidence": 0.7744023571984745,
       "grade": "A",
-      "confluences": [
-        "range extreme rejection",
-        "range-boundary entry"
-      ],
+      "grade_raw": "A",
+      "score_raw": 0.7744023571984745,
       "regime_at_entry": {
         "trend_strength": 13.323574678220506,
         "volatility_pctl": 100.0,
         "macro_bias": "bearish"
       },
-      "sl_anchor_tf": "1h",
-      "entry_filled": true,
-      "pending_bars": 9,
-      "status": "active",
-      "created_ts": 1796083252100,
-      "filled_ts": 1796090400000,
-      "mae_r": 0.12277914199045907,
-      "mfe_r": 0.7973421926910357,
-      "resolution_logic_version": "1.1.0",
+      "regime_src": "entry",
+      "resolved_ts": 1796091300000,
+      "result": "loss",
+      "style": "intraday",
+      "entry_kind": "pending",
       "exit_model": "managed",
-      "score_raw": 0.7744023571984745,
-      "grade_raw": "A",
-      "tg_message_id": 11091,
-      "_last_checked_t": 1796090400000,
-      "active_sl": 0.0603843,
-      "be_armed": false,
-      "partial_done": false,
-      "banked_r": 0.0,
-      "tp1_hit": false
+      "tp1_hit": false,
+      "resolution_logic_version": "1.1.0"
     },
     {
       "id": "AAVE-Mean Reversion-1796086846111",
@@ -3772,46 +3755,34 @@
       "engine": "Mean Reversion",
       "counter_trend": false,
       "direction": "bearish",
-      "style": "intraday",
-      "entry_kind": "pending",
       "entry": 95.21078379886082,
       "sl": 96.468,
       "tp1": 92.173,
       "tp2": 92.151,
-      "rr1": 2.416277960869597,
-      "rr2": 2.4337769399473967,
+      "r_realized": -1.0,
+      "mae_r": 1.435883660665086,
+      "mfe_r": 0.4436657739181159,
+      "forensic_category": "genuine_variance",
       "confidence": 0.46244405608725325,
       "grade": "A",
-      "confluences": [
-        "1H Bollinger extreme",
-        "band-level entry"
-      ],
+      "grade_raw": "A+",
+      "score_raw": 0.8173769233919572,
       "regime_at_entry": {
         "trend_strength": 17.470750896434833,
         "volatility_pctl": 92.5,
         "macro_bias": "bearish"
       },
-      "sl_anchor_tf": "15m",
-      "entry_filled": true,
-      "pending_bars": 0,
-      "status": "active",
-      "created_ts": 1796086846111,
-      "filled_ts": 1796085900000,
-      "mae_r": 0.3366296113235731,
-      "mfe_r": 0.4436657739181159,
-      "resolution_logic_version": "1.1.0",
+      "regime_src": "entry",
+      "resolved_ts": 1796091300000,
+      "result": "loss",
+      "style": "intraday",
+      "entry_kind": "pending",
       "exit_model": "managed",
-      "score_raw": 0.8173769233919572,
-      "grade_raw": "A+",
-      "tg_message_id": 11092,
-      "_last_checked_t": 1796090400000,
-      "active_sl": 96.468,
-      "be_armed": false,
-      "partial_done": false,
-      "banked_r": 0.0,
-      "tp1_hit": false
+      "tp1_hit": false,
+      "resolution_logic_version": "1.1.0"
     }
   ],
+  "active_signals": [],
   "macro_events": [],
-  "last_run_ts": 1796091329231
+  "last_run_ts": 1796092249725
 }
