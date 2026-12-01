@@ -182,10 +182,10 @@
         "sum_r": 1.0395407166170072
       },
       "SOL|trend|intraday|Reversal": {
-        "n": 1,
-        "wins": 1,
+        "n": 2,
+        "wins": 2,
         "losses": 0,
-        "sum_r": 1.6500000000000001
+        "sum_r": 2.2
       },
       "LINK|range|intraday|Liquidity Sweep": {
         "n": 3,
@@ -368,9 +368,9 @@
         "sum_conf": 2.580494982108342
       },
       "Reversal|A": {
-        "n": 9,
+        "n": 10,
         "wins": 2,
-        "sum_conf": 6.974625743194764
+        "sum_conf": 7.727535801115504
       },
       "Reversal|A+": {
         "n": 11,
@@ -414,7 +414,7 @@
       },
       "Reversal|pending": {
         "dispatched": 33,
-        "filled": 20,
+        "filled": 21,
         "expired": 10
       },
       "Range Trading|pending": {
@@ -434,16 +434,16 @@
         "rejected": 354
       },
       "liquidity_sanity": {
-        "seen": 560,
+        "seen": 564,
         "rejected": 0
       },
       "dispatch_gate": {
-        "seen": 560,
-        "rejected": 14
+        "seen": 564,
+        "rejected": 18
       },
       "breaker_gate": {
         "seen": 0,
-        "rejected": 14
+        "rejected": 18
       }
     },
     "circuit_breaker": {
@@ -3957,6 +3957,39 @@
       "exit_model": "managed",
       "tp1_hit": false,
       "resolution_logic_version": "1.1.0"
+    },
+    {
+      "id": "SOL-Reversal-1796137249321",
+      "symbol": "SOL",
+      "asset_class": "crypto",
+      "engine": "Reversal",
+      "counter_trend": false,
+      "direction": "bearish",
+      "entry": 73.733272,
+      "sl": 74.331,
+      "tp1": 72.4182704,
+      "tp2": 71.9175,
+      "r_realized": 0.55,
+      "mae_r": 0.12669307778788608,
+      "mfe_r": 1.6500347984367365,
+      "forensic_category": "genuine_variance",
+      "confidence": 0.7529100579207405,
+      "grade": "A",
+      "grade_raw": "A",
+      "score_raw": 0.7529100579207405,
+      "regime_at_entry": {
+        "trend_strength": 30.208693282474258,
+        "volatility_pctl": 61.666666666666664,
+        "macro_bias": "bearish"
+      },
+      "regime_src": "entry",
+      "resolved_ts": 1796139900000,
+      "result": "win",
+      "style": "intraday",
+      "entry_kind": "pending",
+      "exit_model": "managed",
+      "tp1_hit": false,
+      "resolution_logic_version": "1.1.0"
     }
   ],
   "active_signals": [
@@ -3999,7 +4032,7 @@
       "score_raw": 0.7432158077650516,
       "grade_raw": "A",
       "tg_message_id": 11101,
-      "_last_checked_t": 1796139000000,
+      "_last_checked_t": 1796139900000,
       "active_sl": 0.05969435953933268,
       "be_armed": true,
       "partial_done": true,
@@ -4048,7 +4081,7 @@
       "score_raw": 0.8069417191546742,
       "grade_raw": "A+",
       "tg_message_id": 11135,
-      "_last_checked_t": 1796139000000,
+      "_last_checked_t": 1796139900000,
       "active_sl": 99.114015,
       "be_armed": false,
       "partial_done": false,
@@ -4095,63 +4128,14 @@
       "score_raw": 0.7994199155827757,
       "grade_raw": "A",
       "tg_message_id": 11137,
-      "_last_checked_t": 1796139000000,
+      "_last_checked_t": 1796139900000,
       "active_sl": 569.21865,
       "be_armed": false,
       "partial_done": false,
       "banked_r": 0.0,
       "tp1_hit": false
-    },
-    {
-      "id": "SOL-Reversal-1796137249321",
-      "symbol": "SOL",
-      "asset_class": "crypto",
-      "engine": "Reversal",
-      "counter_trend": false,
-      "direction": "bearish",
-      "style": "intraday",
-      "entry_kind": "pending",
-      "entry": 73.733272,
-      "sl": 74.331,
-      "tp1": 72.4182704,
-      "tp2": 71.9175,
-      "rr1": 2.2,
-      "rr2": 3.037789763905965,
-      "confidence": 0.7529100579207405,
-      "grade": "A",
-      "confluences": [
-        "1H liquidity sweep",
-        "15M CHoCH",
-        "OTE retracement entry"
-      ],
-      "regime_at_entry": {
-        "trend_strength": 30.208693282474258,
-        "volatility_pctl": 61.666666666666664,
-        "macro_bias": "bearish"
-      },
-      "sl_anchor_tf": "15m",
-      "entry_filled": true,
-      "pending_bars": 0,
-      "status": "active",
-      "created_ts": 1796137249321,
-      "filled_ts": 1796136300000,
-      "mae_r": 0.12669307778788608,
-      "mfe_r": 1.6500347984367365,
-      "resolution_logic_version": "1.1.0",
-      "exit_model": "managed",
-      "score_raw": 0.7529100579207405,
-      "grade_raw": "A",
-      "tg_message_id": 11138,
-      "_last_checked_t": 1796139000000,
-      "active_sl": 73.6669120552,
-      "be_armed": true,
-      "partial_done": true,
-      "banked_r": 0.55,
-      "tp1_hit": false,
-      "be_ts": 1796137200000,
-      "partial_ts": 1796137200000
     }
   ],
   "macro_events": [],
-  "last_run_ts": 1796139932236
+  "last_run_ts": 1796140849842
 }
