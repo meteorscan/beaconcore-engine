@@ -406,7 +406,7 @@
         "expired": 6
       },
       "Reversal|pending": {
-        "dispatched": 30,
+        "dispatched": 31,
         "filled": 20,
         "expired": 10
       },
@@ -423,15 +423,15 @@
     },
     "filter_funnel": {
       "tp1_capped": {
-        "seen": 345,
-        "rejected": 345
+        "seen": 346,
+        "rejected": 346
       },
       "liquidity_sanity": {
-        "seen": 546,
+        "seen": 547,
         "rejected": 0
       },
       "dispatch_gate": {
-        "seen": 546,
+        "seen": 547,
         "rejected": 4
       },
       "breaker_gate": {
@@ -3953,18 +3953,19 @@
       "created_ts": 1796094056944,
       "filled_ts": 1796093100000,
       "mae_r": 0.8978963571062114,
-      "mfe_r": 0.7268684795621712,
+      "mfe_r": 1.135625106892425,
       "resolution_logic_version": "1.1.0",
       "exit_model": "managed",
       "score_raw": 0.8612270614839417,
       "grade_raw": "A+",
       "tg_message_id": 11098,
-      "_last_checked_t": 1796134500000,
-      "active_sl": 569.247,
-      "be_armed": false,
+      "_last_checked_t": 1796135400000,
+      "active_sl": 562.89294,
+      "be_armed": true,
       "partial_done": false,
       "banked_r": 0.0,
-      "tp1_hit": false
+      "tp1_hit": false,
+      "be_ts": 1796135400000
     },
     {
       "id": "DOGE-Mean Reversion-1796094927949",
@@ -3999,13 +4000,13 @@
       "created_ts": 1796094927949,
       "filled_ts": 1796103000000,
       "mae_r": 0.16976625375097365,
-      "mfe_r": 1.6442937092051964,
+      "mfe_r": 2.1773862877570482,
       "resolution_logic_version": "1.1.0",
       "exit_model": "managed",
       "score_raw": 0.7432158077650516,
       "grade_raw": "A",
       "tg_message_id": 11101,
-      "_last_checked_t": 1796134500000,
+      "_last_checked_t": 1796135400000,
       "active_sl": 0.05969435953933268,
       "be_armed": true,
       "partial_done": true,
@@ -4013,8 +4014,55 @@
       "tp1_hit": false,
       "be_ts": 1796112900000,
       "partial_ts": 1796112900000
+    },
+    {
+      "id": "AAVE-Reversal-1796136330788",
+      "symbol": "AAVE",
+      "asset_class": "crypto",
+      "engine": "Reversal",
+      "counter_trend": false,
+      "direction": "bearish",
+      "style": "intraday",
+      "entry_kind": "pending",
+      "entry": 97.765072,
+      "sl": 99.114015,
+      "tp1": 94.79739740000002,
+      "tp2": 94.653,
+      "rr1": 2.2,
+      "rr2": 2.3070448491893414,
+      "confidence": 0.8069417191546742,
+      "grade": "A+",
+      "confluences": [
+        "1H liquidity sweep",
+        "15M CHoCH",
+        "OTE retracement entry"
+      ],
+      "regime_at_entry": {
+        "trend_strength": 38.66061071701357,
+        "volatility_pctl": 55.0,
+        "macro_bias": "bearish"
+      },
+      "sl_anchor_tf": "15m",
+      "entry_filled": false,
+      "pending_bars": 0,
+      "status": "pending",
+      "created_ts": 1796136330788,
+      "filled_ts": null,
+      "mae_r": 0.0,
+      "mfe_r": 0.0,
+      "resolution_logic_version": "1.1.0",
+      "exit_model": "managed",
+      "score_raw": 0.8069417191546742,
+      "grade_raw": "A+",
+      "tg_message_id": 11135,
+      "_last_checked_t": 1796134500000,
+      "active_sl": 99.114015,
+      "be_armed": false,
+      "partial_done": false,
+      "banked_r": 0.0,
+      "tp1_hit": false
     }
   ],
   "macro_events": [],
-  "last_run_ts": 1796135437574
+  "last_run_ts": 1796136330788
 }
