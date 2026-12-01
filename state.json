@@ -4032,7 +4032,7 @@
       "score_raw": 0.7432158077650516,
       "grade_raw": "A",
       "tg_message_id": 11101,
-      "_last_checked_t": 1796147100000,
+      "_last_checked_t": 1796148000000,
       "active_sl": 0.05969435953933268,
       "be_armed": true,
       "partial_done": true,
@@ -4081,7 +4081,7 @@
       "score_raw": 0.8069417191546742,
       "grade_raw": "A+",
       "tg_message_id": 11135,
-      "_last_checked_t": 1796147100000,
+      "_last_checked_t": 1796148000000,
       "active_sl": 99.114015,
       "be_armed": false,
       "partial_done": false,
@@ -4128,7 +4128,7 @@
       "score_raw": 0.7994199155827757,
       "grade_raw": "A",
       "tg_message_id": 11137,
-      "_last_checked_t": 1796147100000,
+      "_last_checked_t": 1796148000000,
       "active_sl": 569.21865,
       "be_armed": false,
       "partial_done": false,
@@ -4137,5 +4137,5 @@
     }
   ],
   "macro_events": [],
-  "last_run_ts": 1796148049651
+  "last_run_ts": 1796148942381
 }
