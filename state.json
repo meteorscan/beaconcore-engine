@@ -401,7 +401,7 @@
         "expired": 6
       },
       "Mean Reversion|pending": {
-        "dispatched": 29,
+        "dispatched": 30,
         "filled": 23,
         "expired": 6
       },
@@ -423,15 +423,15 @@
     },
     "filter_funnel": {
       "tp1_capped": {
-        "seen": 299,
-        "rejected": 299
+        "seen": 300,
+        "rejected": 300
       },
       "liquidity_sanity": {
-        "seen": 495,
+        "seen": 497,
         "rejected": 0
       },
       "dispatch_gate": {
-        "seen": 495,
+        "seen": 497,
         "rejected": 0
       }
     },
@@ -3810,19 +3810,19 @@
         "macro_bias": "bearish"
       },
       "sl_anchor_tf": "1h",
-      "entry_filled": false,
+      "entry_filled": true,
       "pending_bars": 0,
-      "status": "pending",
+      "status": "active",
       "created_ts": 1796094056944,
-      "filled_ts": null,
-      "mae_r": 0.0,
-      "mfe_r": 0.0,
+      "filled_ts": 1796093100000,
+      "mae_r": 0.16589704121772372,
+      "mfe_r": 0.5096630750812431,
       "resolution_logic_version": "1.1.0",
       "exit_model": "managed",
       "score_raw": 0.8612270614839417,
       "grade_raw": "A+",
       "tg_message_id": 11098,
-      "_last_checked_t": 1796092200000,
+      "_last_checked_t": 1796094000000,
       "active_sl": 569.247,
       "be_armed": false,
       "partial_done": false,
@@ -3858,7 +3858,7 @@
       },
       "sl_anchor_tf": "15m",
       "entry_filled": false,
-      "pending_bars": 0,
+      "pending_bars": 2,
       "status": "pending",
       "created_ts": 1796094056944,
       "filled_ts": null,
@@ -3869,8 +3869,54 @@
       "score_raw": 0.8170916005509458,
       "grade_raw": "A+",
       "tg_message_id": 11099,
-      "_last_checked_t": 1796092200000,
+      "_last_checked_t": 1796094000000,
       "active_sl": 9.423213800000001,
+      "be_armed": false,
+      "partial_done": false,
+      "banked_r": 0.0,
+      "tp1_hit": false
+    },
+    {
+      "id": "DOGE-Mean Reversion-1796094927949",
+      "symbol": "DOGE",
+      "asset_class": "crypto",
+      "engine": "Mean Reversion",
+      "counter_trend": false,
+      "direction": "bearish",
+      "style": "intraday",
+      "entry_kind": "pending",
+      "entry": 0.05974813285890569,
+      "sl": 0.060395300000000006,
+      "tp1": 0.0583243651484982,
+      "tp2": 0.05768,
+      "rr1": 2.2,
+      "rr2": 3.1956703725850844,
+      "confidence": 0.7432158077650516,
+      "grade": "A",
+      "confluences": [
+        "1H Bollinger extreme",
+        "band-level entry"
+      ],
+      "regime_at_entry": {
+        "trend_strength": 19.289206951825346,
+        "volatility_pctl": 100.0,
+        "macro_bias": "bearish"
+      },
+      "sl_anchor_tf": "1h",
+      "entry_filled": false,
+      "pending_bars": 0,
+      "status": "pending",
+      "created_ts": 1796094927949,
+      "filled_ts": null,
+      "mae_r": 0.0,
+      "mfe_r": 0.0,
+      "resolution_logic_version": "1.1.0",
+      "exit_model": "managed",
+      "score_raw": 0.7432158077650516,
+      "grade_raw": "A",
+      "tg_message_id": 11101,
+      "_last_checked_t": 1796093100000,
+      "active_sl": 0.060395300000000006,
       "be_armed": false,
       "partial_done": false,
       "banked_r": 0.0,
@@ -3878,5 +3924,5 @@
     }
   ],
   "macro_events": [],
-  "last_run_ts": 1796094056944
+  "last_run_ts": 1796094927949
 }
