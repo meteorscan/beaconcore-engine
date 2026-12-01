@@ -412,15 +412,15 @@
     },
     "filter_funnel": {
       "tp1_capped": {
-        "seen": 295,
-        "rejected": 295
+        "seen": 296,
+        "rejected": 296
       },
       "liquidity_sanity": {
-        "seen": 484,
+        "seen": 486,
         "rejected": 0
       },
       "dispatch_gate": {
-        "seen": 484,
+        "seen": 486,
         "rejected": 0
       }
     },
@@ -3712,7 +3712,7 @@
       "score_raw": 0.8159215938771058,
       "grade_raw": "A+",
       "tg_message_id": 11089,
-      "_last_checked_t": 1796085900000,
+      "_last_checked_t": 1796086800000,
       "active_sl": 72.92785500000001,
       "be_armed": false,
       "partial_done": false,
@@ -3747,7 +3747,7 @@
       },
       "sl_anchor_tf": "1h",
       "entry_filled": false,
-      "pending_bars": 5,
+      "pending_bars": 6,
       "status": "pending",
       "created_ts": 1796083252100,
       "filled_ts": null,
@@ -3758,7 +3758,7 @@
       "score_raw": 0.7744023571984745,
       "grade_raw": "A",
       "tg_message_id": 11091,
-      "_last_checked_t": 1796085900000,
+      "_last_checked_t": 1796086800000,
       "active_sl": 0.0603843,
       "be_armed": false,
       "partial_done": false,
@@ -3792,19 +3792,19 @@
         "macro_bias": "bearish"
       },
       "sl_anchor_tf": "15m",
-      "entry_filled": false,
+      "entry_filled": true,
       "pending_bars": 0,
-      "status": "pending",
+      "status": "active",
       "created_ts": 1796086846111,
-      "filled_ts": null,
-      "mae_r": 0.0,
-      "mfe_r": 0.0,
+      "filled_ts": 1796085900000,
+      "mae_r": 0.1536857391466184,
+      "mfe_r": 0.13345659935719761,
       "resolution_logic_version": "1.1.0",
       "exit_model": "managed",
       "score_raw": 0.8173769233919572,
       "grade_raw": "A+",
       "tg_message_id": 11092,
-      "_last_checked_t": 1796085000000,
+      "_last_checked_t": 1796086800000,
       "active_sl": 96.468,
       "be_armed": false,
       "partial_done": false,
@@ -3813,5 +3813,5 @@
     }
   ],
   "macro_events": [],
-  "last_run_ts": 1796086846111
+  "last_run_ts": 1796087730654
 }
