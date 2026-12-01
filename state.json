@@ -412,15 +412,15 @@
     },
     "filter_funnel": {
       "tp1_capped": {
-        "seen": 288,
-        "rejected": 288
+        "seen": 289,
+        "rejected": 289
       },
       "liquidity_sanity": {
-        "seen": 474,
+        "seen": 476,
         "rejected": 0
       },
       "dispatch_gate": {
-        "seen": 474,
+        "seen": 476,
         "rejected": 0
       }
     },
@@ -3712,7 +3712,7 @@
       "score_raw": 0.8159215938771058,
       "grade_raw": "A+",
       "tg_message_id": 11089,
-      "_last_checked_t": 1796082300000,
+      "_last_checked_t": 1796083200000,
       "active_sl": 72.92785500000001,
       "be_armed": false,
       "partial_done": false,
@@ -3747,7 +3747,7 @@
       },
       "sl_anchor_tf": "1h",
       "entry_filled": false,
-      "pending_bars": 0,
+      "pending_bars": 2,
       "status": "pending",
       "created_ts": 1796083252100,
       "filled_ts": null,
@@ -3758,7 +3758,7 @@
       "score_raw": 0.7744023571984745,
       "grade_raw": "A",
       "tg_message_id": 11091,
-      "_last_checked_t": 1796081400000,
+      "_last_checked_t": 1796083200000,
       "active_sl": 0.0603843,
       "be_armed": false,
       "partial_done": false,
@@ -3767,5 +3767,5 @@
     }
   ],
   "macro_events": [],
-  "last_run_ts": 1796083252100
+  "last_run_ts": 1796084128899
 }
