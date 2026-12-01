@@ -4065,7 +4065,7 @@
       "score_raw": 0.7432158077650516,
       "grade_raw": "A",
       "tg_message_id": 11101,
-      "_last_checked_t": 1796153400000,
+      "_last_checked_t": 1796154300000,
       "active_sl": 0.05969435953933268,
       "be_armed": true,
       "partial_done": true,
@@ -4114,7 +4114,7 @@
       "score_raw": 0.7994199155827757,
       "grade_raw": "A",
       "tg_message_id": 11137,
-      "_last_checked_t": 1796153400000,
+      "_last_checked_t": 1796154300000,
       "active_sl": 569.21865,
       "be_armed": false,
       "partial_done": false,
@@ -4123,5 +4123,5 @@
     }
   ],
   "macro_events": [],
-  "last_run_ts": 1796154331581
+  "last_run_ts": 1796155249216
 }
