@@ -408,7 +408,7 @@
         "expired": 6
       },
       "Mean Reversion|pending": {
-        "dispatched": 31,
+        "dispatched": 32,
         "filled": 25,
         "expired": 6
       },
@@ -430,15 +430,15 @@
     },
     "filter_funnel": {
       "tp1_capped": {
-        "seen": 356,
-        "rejected": 356
+        "seen": 357,
+        "rejected": 357
       },
       "liquidity_sanity": {
-        "seen": 590,
+        "seen": 591,
         "rejected": 0
       },
       "dispatch_gate": {
-        "seen": 590,
+        "seen": 591,
         "rejected": 44
       },
       "breaker_gate": {
@@ -4092,7 +4092,54 @@
       "resolution_logic_version": "1.1.0"
     }
   ],
-  "active_signals": [],
+  "active_signals": [
+    {
+      "id": "TAO-Mean Reversion-1796234445353",
+      "symbol": "TAO",
+      "asset_class": "crypto",
+      "engine": "Mean Reversion",
+      "counter_trend": false,
+      "direction": "bearish",
+      "style": "intraday",
+      "entry_kind": "pending",
+      "entry": 184.14700804582898,
+      "sl": 185.261,
+      "tp1": 181.69622574665274,
+      "tp2": 181.235,
+      "rr1": 2.2,
+      "rr2": 2.614029692876881,
+      "confidence": 0.44943293876939744,
+      "grade": "A",
+      "confluences": [
+        "1H Bollinger extreme",
+        "band-level entry"
+      ],
+      "regime_at_entry": {
+        "trend_strength": 15.547644902572703,
+        "volatility_pctl": 59.166666666666664,
+        "macro_bias": "bearish"
+      },
+      "sl_anchor_tf": "15m",
+      "entry_filled": false,
+      "pending_bars": 0,
+      "status": "pending",
+      "created_ts": 1796234445353,
+      "filled_ts": null,
+      "mae_r": 0.0,
+      "mfe_r": 0.0,
+      "resolution_logic_version": "1.1.0",
+      "exit_model": "managed",
+      "score_raw": 0.848676857128594,
+      "grade_raw": "A+",
+      "tg_message_id": 11164,
+      "_last_checked_t": 1796232600000,
+      "active_sl": 185.261,
+      "be_armed": false,
+      "partial_done": false,
+      "banked_r": 0.0,
+      "tp1_hit": false
+    }
+  ],
   "macro_events": [],
-  "last_run_ts": 1796233530397
+  "last_run_ts": 1796234445353
 }
