@@ -1,1 +1,85 @@
-{}
+{
+  "schema": 1,
+  "engine": "AURELION",
+  "version": "1.0.0",
+  "created_ts": 1796323528265,
+  "updated_ts": 1796323529818,
+  "run_count": 1,
+  "meta": {
+    "name": "xyz:GOLD",
+    "szDecimals": 4,
+    "price_dec_max": 2
+  },
+  "signals": {},
+  "used_events": {},
+  "learning": {
+    "adjustments": {},
+    "log": [],
+    "last_n": 0
+  },
+  "breakers": {
+    "SCALP": {
+      "paused_until": 0,
+      "since_ts": 0,
+      "reason": ""
+    },
+    "INTRADAY": {
+      "paused_until": 0,
+      "since_ts": 0,
+      "reason": ""
+    }
+  },
+  "alerts": {},
+  "summary": {
+    "last_date": ""
+  },
+  "machines": {
+    "SCALP": {
+      "ts": 1796323528264,
+      "regime": "TREND_BULL",
+      "bias": 1,
+      "gate": null,
+      "stages": {
+        "sweeps": 7,
+        "no_mss": 3,
+        "reversal_internal_sweep": 4
+      }
+    },
+    "INTRADAY": {
+      "ts": 1796323528264,
+      "regime": "TREND_BULL",
+      "bias": 0,
+      "gate": null,
+      "stages": {
+        "sweeps": 3,
+        "reversal_internal_sweep": 3
+      }
+    }
+  },
+  "counters": {
+    "seq": 0
+  },
+  "last_run": {
+    "ts": 1796323528264,
+    "issues": [],
+    "spread": 0.11263,
+    "spread_note": "measured",
+    "stats": {
+      "total": 0,
+      "open": 0,
+      "resolved": 0,
+      "filled": 0,
+      "tp": 0,
+      "sl": 0,
+      "time_exits": 0,
+      "expired_unfilled": 0,
+      "invalidated": 0,
+      "net_r": 0,
+      "avg_r": null,
+      "win_rate": null,
+      "pf": null,
+      "fill_rate": null,
+      "expiry_rate": null
+    }
+  }
+}
