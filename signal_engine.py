@@ -1501,7 +1501,7 @@ class Engine:
         score = f"{s['score']}/100 " + (f"(similar-score hit rate {conf[0]:.0f}%, n={conf[1]})" if conf else "(raw, uncalibrated)")
         return (
             f"<b>GOLD | {esc(s['profile'])} | {direction}</b>\n"
-            f"Entry: <code>{s['entry_lo']:.{dec}f} - {s['entry_hi']:.{dec}f}</code>\n"
+            f"Entry: <code>{s['entry_lo']:.{dec}f}</code> - <code>{s['entry_hi']:.{dec}f}</code>\n"
             f"TP: <code>{s['tp']:.{dec}f}</code>\n"
             f"SL: <code>{s['sl']:.{dec}f}</code>\n"
             f"Net R:R: <b>{s['net_rr']:.2f}</b>\n"
