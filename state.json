@@ -434,16 +434,16 @@
         "rejected": 362
       },
       "liquidity_sanity": {
-        "seen": 597,
+        "seen": 598,
         "rejected": 0
       },
       "dispatch_gate": {
-        "seen": 597,
-        "rejected": 45
+        "seen": 598,
+        "rejected": 46
       },
       "breaker_gate": {
         "seen": 0,
-        "rejected": 45
+        "rejected": 46
       }
     },
     "circuit_breaker": {
@@ -4160,5 +4160,5 @@
   ],
   "active_signals": [],
   "macro_events": [],
-  "last_run_ts": 1796257835573
+  "last_run_ts": 1796258726465
 }
