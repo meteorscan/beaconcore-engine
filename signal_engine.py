@@ -32,6 +32,7 @@ ENGINE_NAME = "AURELION"
 ENGINE_VERSION = "1.0.0"
 SCHEMA_VERSION = 1
 STATE_FILE = "state.json"
+CANDLE_FILE = "candle_cache.json"
 
 HL_URL = "https://api.hyperliquid.xyz/info"
 DEX = "xyz"
@@ -1289,12 +1290,14 @@ def stats_line(st: dict) -> str:
 # ============================================================================
 class Engine:
     def __init__(self, client: Any = None, tg: Any = None, now_ms: Optional[int] = None,
-                 state_path: str = STATE_FILE):
+                 state_path: str = STATE_FILE, candle_path: str = CANDLE_FILE):
         self.client = client if client is not None else HLClient()
         self.tg = tg if tg is not None else Telegram()
         self.now = int(now_ms if now_ms is not None else time.time() * 1000)
         self.path = state_path
         self.bak = state_path + ".bak"
+        self.candle_path = candle_path
+        self.candle_bak = candle_path + ".bak"
         self.state: Optional[dict] = None
         self.meta: Optional[dict] = None
         self.spread: float = 0.0
@@ -1334,26 +1337,60 @@ class Engine:
                 except OSError:
                     self.boot_notes.append("corrupt state could not be preserved; history reset")
             st = new_state(self.now)
+        legacy = st.pop("candles", None)  # candles used to live in state.json
         self.state = migrate(st)
+        self.state["candles"] = self._load_candles(legacy)
+
+    def _load_candles(self, legacy: Any) -> dict:
+        empty = {tf: [] for tf in TFS}
+        for p in (self.candle_path, self.candle_bak):
+            if not os.path.exists(p):
+                continue
+            try:
+                with open(p, "r", encoding="utf-8") as f:
+                    cand = json.load(f)
+            except (OSError, ValueError) as e:
+                self.boot_notes.append(f"candle cache {p} unreadable: {type(e).__name__}")
+                continue
+            if not isinstance(cand, dict):
+                self.boot_notes.append(f"candle cache {p} has invalid structure")
+                continue
+            if p == self.candle_bak:
+                self.boot_notes.append("candle cache recovered from backup file")
+            return {tf: list(cand.get(tf, [])) for tf in TFS}
+        if isinstance(legacy, dict) and any(legacy.get(tf) for tf in TFS):
+            self.boot_notes.append(f"candles migrated from state file to {self.candle_path}")
+            return {tf: list(legacy.get(tf, [])) for tf in TFS}
+        return empty
+
+    def _atomic_write(self, path: str, bak: str, obj: Any, pretty: bool = False) -> None:
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            if pretty:
+                json.dump(obj, f, indent=2, ensure_ascii=False, allow_nan=False)
+                f.write("\n")
+            else:
+                json.dump(obj, f, separators=(",", ":"), allow_nan=False)
+            f.flush()
+            os.fsync(f.fileno())
+        if os.path.exists(path):
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    json.load(f)
+                shutil.copyfile(path, bak)
+            except (OSError, ValueError):
+                pass
+        os.replace(tmp, path)
 
     def save(self) -> bool:
         if self.state is None:
             return False
         self.state["updated_ts"] = int(time.time() * 1000)
-        tmp = self.path + ".tmp"
         try:
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(self.state, f, separators=(",", ":"), allow_nan=False)
-                f.flush()
-                os.fsync(f.fileno())
-            if os.path.exists(self.path):
-                try:
-                    with open(self.path, "r", encoding="utf-8") as f:
-                        json.load(f)
-                    shutil.copyfile(self.path, self.bak)
-                except (OSError, ValueError):
-                    pass
-            os.replace(tmp, self.path)
+            # candles first: if the state write fails, the cache is still a superset of history
+            self._atomic_write(self.candle_path, self.candle_bak, self.state.get("candles", {}))
+            slim = {k: v for k, v in self.state.items() if k != "candles"}
+            self._atomic_write(self.path, self.bak, slim, pretty=True)
             return True
         except (OSError, ValueError, TypeError) as e:
             log.error("state save failed: %s", e)
