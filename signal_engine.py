@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""AURELION v1.0.0 - institutional gold signal engine (SMC/ICT, SCALP + INTRADAY).
+"""AURELION v1.1.0 - institutional gold signal engine (SMC/ICT, SCALP + INTRADAY).
 
 Single automatic pass: load state -> validate instrument/data -> monitor open
 signals -> analyze -> send -> stats -> daily summary -> atomic save -> exit.
@@ -29,7 +29,7 @@ import requests
 # CONSTANTS
 # ============================================================================
 ENGINE_NAME = "AURELION"
-ENGINE_VERSION = "1.0.0"
+ENGINE_VERSION = "1.1.0"
 SCHEMA_VERSION = 1
 STATE_FILE = "state.json"
 CANDLE_FILE = "candle_cache.json"
@@ -47,9 +47,9 @@ TFS = ("5m", "15m", "1h", "4h")
 CACHE_LEN = {"5m": 900, "15m": 700, "1h": 600, "4h": 400}
 MIN_ROWS = 250
 OVERLAP = 3
-STALE_TOL = {"5m": 3, "15m": 2, "1h": 2, "4h": 2}
+STALE_TOL = {"5m": 4, "15m": 3, "1h": 3, "4h": 3}
 GAP_WINDOW = {"5m": 120, "15m": 100, "1h": 80, "4h": 60}
-GAP_MAX = {"5m": 4, "15m": 3, "1h": 2, "4h": 2}
+GAP_MAX = {"5m": 8, "15m": 6, "1h": 4, "4h": 3}
 MAX_CANDLE_RANGE = 0.08
 PRICE_DIVERGENCE = 0.02
 
@@ -57,15 +57,15 @@ PRICE_DIVERGENCE = 0.02
 FEE_PER_SIDE = 0.0003
 MIN_SPREAD_PCT = 0.00003
 FALLBACK_SPREAD_PCT = 0.0001
-MIN_NET_RR = 2.0
+MIN_NET_RR = 1.7
 
 SWEEP_MIN_DEPTH = 0.05
-SWEEP_MAX_DEPTH = 2.5
-STRUCT_MAX_AGE = 40
+SWEEP_MAX_DEPTH = 3.0
+STRUCT_MAX_AGE = 60
 EQ_MAX_SEP = 80
-POI_TAP_TOL = 0.25
+POI_TAP_TOL = 0.5
 ZONE_DISP = 1.0
-MTF_MAX_POS = 0.65
+MTF_MAX_POS = 0.75
 
 MAX_OPEN_TOTAL = 3
 DAILY_R_LIMIT = -3.0
@@ -79,6 +79,15 @@ NOTIFY_TTL_MS = 20 * MIN
 DUP_WINDOW_MS = 4 * HOUR
 USED_EVENT_TTL_MS = 7 * DAY
 ALERT_MIN_GAP_MS = 3 * HOUR
+SILENCE_ALERT_MS = 48 * HOUR
+SILENCE_GAP_MS = 12 * HOUR
+
+# v1.1.0 execution tuning
+ENTRY_NEAR_ATR = {"SCALP": 0.30, "INTRADAY": 0.35}   # limit sits up to this far above the zone edge (never above market)
+SL_FLUSH_ATR = {"SCALP": 0.55, "INTRADAY": 0.65}     # minimum stop buffer beyond structure (liquidity-flush room)
+SL_SPREAD_MULT = 3.0                                 # ...and at least this many spreads
+SL_LEVEL_CLEAR = 0.20                                # stop sits this many ATR beyond a nearby liquidity pool / round number
+ROUND_STEP = 10.0                                    # gold round-number grid where stops cluster
 SUMMARY_HOUR_UTC = 21
 CALIB_MIN_N = 20
 CALIB_BAND = 6
@@ -88,8 +97,8 @@ ADJ_KEY_MIN, ADJ_KEY_MAX = -2, 4
 ADJ_TOTAL_MIN, ADJ_TOTAL_MAX = -3, 8
 
 REGIME_TIGHT = {
-    "TREND_BULL": 0, "TREND_BEAR": 0, "VOL_EXPANSION": 4, "REVERSAL": 4,
-    "VOL_CONTRACTION": 6, "RANGE": 8, "CONSOLIDATION": 8,
+    "TREND_BULL": 0, "TREND_BEAR": 0, "VOL_EXPANSION": 2, "REVERSAL": 2,
+    "VOL_CONTRACTION": 3, "RANGE": 4, "CONSOLIDATION": 4,
 }
 CHOPPY = {"RANGE", "CONSOLIDATION", "VOL_CONTRACTION"}
 
@@ -125,10 +134,10 @@ class Profile:
 
 
 PROFILES = {
-    "SCALP": Profile("SCALP", "1h", "15m", "5m", 2, 3, 3, 68, 1.1, 150, 12, 24, 1.2,
-                     0.30, 0.8, 3.5, 5.0, 0.15, 1.5, 90 * MIN, 6 * HOUR, 45 * MIN, 20 * MIN, 2),
-    "INTRADAY": Profile("INTRADAY", "4h", "1h", "15m", 2, 3, 3, 66, 1.1, 120, 10, 20, 1.5,
-                        0.30, 0.8, 4.0, 5.0, 0.15, 1.5, 6 * HOUR, 48 * HOUR, 3 * HOUR, 60 * MIN, 2),
+    "SCALP": Profile("SCALP", "1h", "15m", "5m", 2, 3, 3, 62, 0.9, 220, 16, 36, 1.8,
+                     0.30, 0.8, 5.0, 6.0, 0.15, 1.5, 90 * MIN, 6 * HOUR, 45 * MIN, 20 * MIN, 2),
+    "INTRADAY": Profile("INTRADAY", "4h", "1h", "15m", 2, 3, 3, 60, 0.9, 180, 14, 30, 2.2,
+                        0.30, 0.8, 5.5, 6.5, 0.15, 1.5, 6 * HOUR, 48 * HOUR, 3 * HOUR, 60 * MIN, 2),
 }
 
 
@@ -986,7 +995,7 @@ class Analyzer:
                 if a is None:
                     return None
                 body, rng = s.c[m] - s.o[m], s.h[m] - s.l[m]
-                if rng <= 0 or body < need * a or body / rng < 0.55 or s.c[m] - lvl < 0.1 * a:
+                if rng <= 0 or body < need * a or body / rng < 0.50 or s.c[m] - lvl < 0.05 * a:
                     return None
                 kind = "CHOCH" if trend_before(L.ev, j) == -1 else "MSS"
                 return {"idx": m, "level": lvl, "kind": kind, "disp": body / (need * a)}
@@ -1075,13 +1084,17 @@ class Analyzer:
             diag["mss"] += 1
             poi = self._poi(L, M, atr, j)
             if poi is None:
-                diag["no_poi"] += 1
-                continue
-            diag["poi"] += 1
-            for z, zkind, zform in self._retest_zones(L, j, mss["idx"]):
-                if z.ident() == poi["zone"].ident():
+                if lv.prio < 3:
+                    diag["no_poi"] += 1
                     continue
-                res = self._build(prof, d, bias, regime, setup, L, M, highs, atr, j, lv, depth, mss, poi, z, zkind, zform)
+                diag["poi_none_ok"] += 1
+                poi = {"zone": None, "ts": 0, "mtf": False, "fresh": False, "label": "NONE"}
+            else:
+                diag["poi"] += 1
+            for z, zkind, zform in self._retest_zones(L, j, mss["idx"]):
+                if poi["zone"] is not None and z.ident() == poi["zone"].ident():
+                    continue
+                res = self._build(prof, d, bias, regime, setup, L, M, highs, lows, atr, j, lv, depth, mss, poi, z, zkind, zform)
                 if isinstance(res, str):
                     diag[res] += 1
                     continue
@@ -1090,7 +1103,7 @@ class Analyzer:
         return cands
 
     # ---------------------------------------------------------------- build
-    def _build(self, prof, d, bias, regime, setup, L, M, highs, atr, j, lv, depth, mss, poi, z, zkind, zform):
+    def _build(self, prof, d, bias, regime, setup, L, M, highs, lows, atr, j, lv, depth, mss, poi, z, zkind, zform):
         s, n = L.s, L.s.n
         last, m = n - 1, mss["idx"]
         a = atr[last]
@@ -1122,7 +1135,7 @@ class Analyzer:
         if rng < 1.0 * a:
             return "small_leg"
         zlo = max(z.lo, z.hi - prof.zone_max * a)
-        if (zlo + z.hi) / 2 > leg_low + 0.5 * rng:
+        if (zlo + z.hi) / 2 > leg_low + 0.6 * rng:
             return "not_discount"
         ote = z.hi >= leg_high - 0.79 * rng and zlo <= leg_high - 0.62 * rng
         # MTF confirmation
@@ -1140,9 +1153,11 @@ class Analyzer:
             ok_mtf = bias_m == 1 or mtf_dir == 1
         if not ok_mtf or (pos is not None and pos > MTF_MAX_POS):
             return "mtf_reject"
-        # structural SL + ATR buffer
-        sl = min(leg_low, zlo) - prof.sl_buffer * a
-        ref = z.hi
+        # entry: limit a little above the zone edge (closer to market), never above last close
+        ref = max(z.hi, min(z.hi + ENTRY_NEAR_ATR[prof.name] * a, s.c[last]))
+        dist = max(0.0, (s.c[last] - ref) / a)
+        # structural SL, widened past liquidity pools / round numbers so a stop-run does not take it
+        sl = self._safe_sl(prof, min(leg_low, zlo), lows, a)
         risk_v = ref - sl
         if not (prof.min_risk * a <= risk_v <= prof.max_risk * a):
             return "risk_bounds"
@@ -1162,7 +1177,7 @@ class Analyzer:
         # back to original price space, tick rounding
         dec = self.dec
         ref_o, sl_o, tp_o = round(d * ref, dec), round(d * sl, dec), round(d * tp, dec)
-        e1, e2 = d * zlo, d * z.hi
+        e1, e2 = d * zlo, d * ref
         lo_o, hi_o = round(min(e1, e2), dec), round(max(e1, e2), dec)
         risk = d * (ref_o - sl_o)
         reward = d * (tp_o - ref_o)
@@ -1179,7 +1194,7 @@ class Analyzer:
         }
         if not (ev["poi_ts"] < ev["sweep_ts"] < ev["mss_ts"] < ev["retest_ts"] <= ev["entry_ts"]):
             return "sequence_order"
-        if j == m or r_idx <= m or poi["zone"].ident() == z.ident():
+        if j == m or r_idx <= m or (poi["zone"] is not None and poi["zone"].ident() == z.ident()):
             return "reused_event"
         sc, bd = self._score(prof, d, bias, regime, setup, L, lv, depth, mss, poi, z, zkind, ote,
                              bias_m, mtf_dir, pos, rr, m, last, ref_o, atr)
@@ -1195,6 +1210,26 @@ class Analyzer:
             "tp_kind": tp_lv.kind,
         }
 
+    def _safe_sl(self, prof: Profile, anchor: float, lows: list, a: float) -> float:
+        """Stop in direction-normalised space (long geometry): structure - flush buffer,
+        then pushed beyond any liquidity pool / round number that sits at or just under it."""
+        buf = max(prof.sl_buffer * a, SL_FLUSH_ATR[prof.name] * a, SL_SPREAD_MULT * self.spread)
+        sl = anchor - buf
+        clear = SL_LEVEL_CLEAR * a
+        for _ in range(3):
+            moved = False
+            for lv in lows:
+                if sl - clear < lv.price <= anchor and lv.price - clear < sl:
+                    sl = lv.price - clear
+                    moved = True
+            r = math.floor((sl + 0.4 * a) / ROUND_STEP) * ROUND_STEP
+            if sl - clear < r <= sl + 0.4 * a:
+                sl = r - clear
+                moved = True
+            if not moved:
+                break
+        return sl
+
     # ---------------------------------------------------------------- scoring
     def _score(self, prof, d, bias, regime, setup, L, lv, depth, mss, poi, z, zkind, ote,
                bias_m, mtf_dir, pos, rr, m, last, ref_o, atr):
@@ -1202,15 +1237,13 @@ class Analyzer:
         a = atr[last]
         # --- SMC evidence (max 60)
         sweep_base = {"SSL_INT": 6, "SSL_MTF": 10, "SSL_HTF": 12, "EQL": 11, "PDL": 12, "ASIAN_L": 11}[lv.kind]
-        q = (1 if 0.1 * a <= depth <= 1.0 * a else 0) + \
-            (1 if s.c[0:0] == [] and True else 0)
-        jrng = None
         sweep_pts = min(14, sweep_base + (1 if 0.1 * a <= depth <= 1.0 * a else 0))
         mss_pts = 5 if mss["kind"] == "CHOCH" else 4
         mss_pts += min(5.0, max(0.0, min(mss["disp"], 2.0) - 1.0) * 5.0)
         has_fvg = any(zz.dir == 1 and zz.kind == "FVG" and zz.mid_idx in (m, m - 1) for zz in L.zones)
         mss_pts = min(14.0, mss_pts + (4 if has_fvg else 0))
-        poi_pts = {"OB": 6, "FVG": 6, "DEMAND": 5}[poi["zone"].kind] + (2 if poi["mtf"] else 0) + (2 if poi["fresh"] else 0)
+        poi_pts = 0 if poi["zone"] is None else \
+            {"OB": 6, "FVG": 6, "DEMAND": 5}[poi["zone"].kind] + (2 if poi["mtf"] else 0) + (2 if poi["fresh"] else 0)
         poi_pts = min(10, poi_pts)
         zone_pts = {"FVG": 6, "OB": 6, "BREAKER": 6, "IFVG": 5}[zkind] + 2
         for zz in L.zones:
@@ -1307,6 +1340,7 @@ class Engine:
         self.book_mid: Optional[float] = None
         self.boot_notes: list = []
         self.data: Optional[DataStore] = None
+        self.analyzer: Any = None
 
     # ------------------------------------------------------------ persistence
     def load_state(self) -> None:
@@ -1397,11 +1431,11 @@ class Engine:
             return False
 
     # ------------------------------------------------------------ alerts
-    def alert(self, key: str, msg: str) -> None:
+    def alert(self, key: str, msg: str, gap: int = ALERT_MIN_GAP_MS) -> None:
         st = self.state
         if st is None:
             return
-        if self.now - st["alerts"].get(key, 0) < ALERT_MIN_GAP_MS:
+        if self.now - st["alerts"].get(key, 0) < gap:
             log.info("alert suppressed (rate limit): %s", key)
             return
         text = f"<b>{ENGINE_NAME} v{ENGINE_VERSION} | HEALTH ALERT</b>\n{esc(msg)}"
@@ -1421,6 +1455,7 @@ class Engine:
             self.step_validate()
             self.step_monitor()
             self.step_analyze()
+            self.check_silence()
             self.step_stats()
             self.step_summary()
         except Exception as e:  # noqa: BLE001
@@ -1796,13 +1831,16 @@ class Engine:
             st["machines"][name]["stages"] = dict(diag)
             ranked = sorted(cands, key=lambda c: (c["score"] - 5 * c["dist"], c["events"]["entry_ts"]), reverse=True)
             chosen = None
+            rej: Counter = Counter()
             for c in ranked:
                 reason = self.reject_candidate(prof, c, regime)
                 if reason:
                     log.info("%s candidate rejected: %s", name, reason)
+                    rej["score_below_need" if reason.startswith("score") else reason] += 1
                     continue
                 chosen = c
                 break
+            st["machines"][name]["rejects"] = dict(rej)
             log.info("%s regime=%s bias=%s stages=%s -> %s", name, regime, bias, dict(diag),
                      "signal" if chosen else "none")
             if chosen:
@@ -1831,11 +1869,39 @@ class Engine:
         }
         st["signals"][sid] = sig
         st["used_events"][c["ukey"]] = self.now
+        st["counters"]["last_signal_ts"] = self.now
         self.save()
         if self._deliver_new(sig):
             log.info("signal sent: %s", sid)
         else:
             log.warning("signal %s stored but not delivered; will retry within TTL", sid)
+
+    # ------------------------------------------------------------ diagnostics
+    @staticmethod
+    def funnel_line(m: dict) -> str:
+        parts = [f"regime={m.get('regime')} bias={m.get('bias')}"]
+        if m.get("gate"):
+            parts.append(f"GATE={m['gate']}")
+        stg = m.get("stages") or {}
+        if stg:
+            parts.append("stages " + " ".join(f"{k}={v}" for k, v in sorted(stg.items(), key=lambda kv: -kv[1])[:8]))
+        rj = m.get("rejects") or {}
+        if rj:
+            parts.append("rejected " + " ".join(f"{k}={v}" for k, v in sorted(rj.items(), key=lambda kv: -kv[1])[:4]))
+        return " | ".join(parts)
+
+    def check_silence(self) -> None:
+        st = self.state
+        created = [s["created_ts"] for s in st["signals"].values()]
+        last = st["counters"].get("last_signal_ts") or (max(created) if created else st["created_ts"])
+        if market_closed(self.now) or self.now - last < SILENCE_ALERT_MS:
+            return
+        lines = [f"No signal for {(self.now - last) / HOUR:.0f}h (engine is running)."]
+        if not self.tg.enabled:
+            lines.append("Telegram is NOT configured (TG_BOT_TOKEN/TG_CHAT_ID) - signals cannot be sent.")
+        for name, m in st["machines"].items():
+            lines.append(f"{name}: {self.funnel_line(m)}")
+        self.alert("silence", "\n".join(lines), gap=SILENCE_GAP_MS)
 
     # ------------------------------------------------------------ stats / summary
     def step_stats(self) -> None:
@@ -1857,8 +1923,6 @@ class Engine:
         d_dt = datetime.strptime(due, "%Y-%m-%d").replace(tzinfo=timezone.utc)
         d0 = int(d_dt.timestamp() * 1000)
         sigs = list(st["signals"].values())
-        day_sigs = [s for s in real_signals(sigs) if d0 <= s["created_ts"] < d0 + DAY or
-                    (is_final(s) and d0 <= (s.get("resolved_ts") or 0) < d0 + DAY)]
         resolved_today = [s for s in real_signals(sigs) if is_final(s) and d0 <= (s.get("resolved_ts") or 0) < d0 + DAY]
         issued = sum(1 for s in real_signals(sigs) if d0 <= s["created_ts"] < d0 + DAY)
         ds, ls_ = compute_stats(resolved_today), compute_stats(sigs)
@@ -1876,6 +1940,8 @@ class Engine:
             b = breakdown(sigs, "dir").get(dname)
             if b:
                 lines.append(esc(f"{dname}: {b['tp']}W/{b['sl']}L net {fmt_r(b['net_r'])}"))
+        for pname, m in st["machines"].items():
+            lines.append(esc(f"{pname} funnel: {self.funnel_line(m)}"))
         lines.append("")
         lines.append(f"{ENGINE_NAME} v{ENGINE_VERSION}")
         if self.tg.send("\n".join(lines)):
@@ -1885,7 +1951,28 @@ class Engine:
 # ============================================================================
 # ENTRY POINT
 # ============================================================================
+def dump_funnel() -> int:
+    try:
+        with open(STATE_FILE, "r", encoding="utf-8") as f:
+            st = json.load(f)
+    except (OSError, ValueError) as e:
+        print(f"cannot read {STATE_FILE}: {e}")
+        return 1
+    lr = st.get("last_run", {})
+    print(f"{ENGINE_NAME} funnel | runs={st.get('run_count')} | last run {manila_str(lr['ts']) if lr.get('ts') else 'n/a'} Manila")
+    for i in lr.get("issues", []):
+        print("  issue:", i)
+    ls = st.get("counters", {}).get("last_signal_ts")
+    print("  last signal:", manila_str(ls) + " Manila" if ls else "never")
+    print("  telegram configured:", bool(os.environ.get("TG_BOT_TOKEN") and os.environ.get("TG_CHAT_ID")))
+    for name, m in st.get("machines", {}).items():
+        print(f"  {name}: {Engine.funnel_line(m)}")
+    return 0
+
+
 def main() -> int:
+    if "--dump-funnel" in sys.argv:
+        return dump_funnel()
     logging.basicConfig(level=logging.INFO, stream=sys.stdout,
                         format="%(asctime)s %(levelname)s %(message)s")
     return Engine().run()
