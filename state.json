@@ -3,8 +3,8 @@
   "engine": "AURELION",
   "version": "1.1.0",
   "created_ts": 1796323528265,
-  "updated_ts": 1796856925502,
-  "run_count": 1007,
+  "updated_ts": 1796857246707,
+  "run_count": 1008,
   "meta": {
     "name": "xyz:GOLD",
     "szDecimals": 4,
@@ -37,27 +37,37 @@
   },
   "machines": {
     "SCALP": {
-      "ts": 1796856924132,
+      "ts": 1796857245270,
       "regime": "VOL_EXPANSION",
-      "bias": 1,
-      "gate": "market closed / pre-close window",
-      "stages": {}
+      "bias": 0,
+      "gate": null,
+      "stages": {
+        "sweeps": 15,
+        "reversal_internal_sweep": 11,
+        "no_mss": 4
+      },
+      "rejects": {}
     },
     "INTRADAY": {
-      "ts": 1796856924132,
+      "ts": 1796857245270,
       "regime": "VOL_EXPANSION",
       "bias": -1,
-      "gate": "market closed / pre-close window",
-      "stages": {}
+      "gate": null,
+      "stages": {
+        "sweeps": 19,
+        "reversal_internal_sweep": 6,
+        "no_mss": 13
+      },
+      "rejects": {}
     }
   },
   "counters": {
     "seq": 0
   },
   "last_run": {
-    "ts": 1796856924132,
+    "ts": 1796857245270,
     "issues": [],
-    "spread": 0.11507,
+    "spread": 0.11492,
     "spread_note": "measured",
     "stats": {
       "total": 0,
