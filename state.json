@@ -1,10 +1,10 @@
 {
   "schema": 1,
   "engine": "AURELION",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "created_ts": 1796323528265,
-  "updated_ts": 1796840726660,
-  "run_count": 953,
+  "updated_ts": 1796841041031,
+  "run_count": 954,
   "meta": {
     "name": "xyz:GOLD",
     "szDecimals": 4,
@@ -29,41 +29,45 @@
       "reason": ""
     }
   },
-  "alerts": {},
+  "alerts": {
+    "silence": 1796841038837
+  },
   "summary": {
     "last_date": "2026-12-08"
   },
   "machines": {
     "SCALP": {
-      "ts": 1796840725248,
+      "ts": 1796841038837,
       "regime": "RANGE",
       "bias": 1,
       "gate": null,
       "stages": {
-        "sweeps": 10,
-        "no_mss": 6,
-        "reversal_internal_sweep": 4
-      }
+        "sweeps": 17,
+        "no_mss": 9,
+        "reversal_internal_sweep": 8
+      },
+      "rejects": {}
     },
     "INTRADAY": {
-      "ts": 1796840725248,
+      "ts": 1796841038837,
       "regime": "REVERSAL",
       "bias": -1,
       "gate": null,
       "stages": {
-        "sweeps": 12,
-        "reversal_internal_sweep": 5,
-        "no_mss": 7
-      }
+        "sweeps": 18,
+        "reversal_internal_sweep": 6,
+        "no_mss": 12
+      },
+      "rejects": {}
     }
   },
   "counters": {
     "seq": 0
   },
   "last_run": {
-    "ts": 1796840725248,
+    "ts": 1796841038837,
     "issues": [],
-    "spread": 0.11328,
+    "spread": 0.11337,
     "spread_note": "measured",
     "stats": {
       "total": 0,
