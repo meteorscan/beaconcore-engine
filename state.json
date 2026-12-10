@@ -3,8 +3,8 @@
   "engine": "AURELION",
   "version": "1.1.0",
   "created_ts": 1796323528265,
-  "updated_ts": 1796936124870,
-  "run_count": 1271,
+  "updated_ts": 1796936445632,
+  "run_count": 1272,
   "meta": {
     "name": "xyz:GOLD",
     "szDecimals": 4,
@@ -33,44 +33,31 @@
     "silence": 1796927723487
   },
   "summary": {
-    "last_date": "2026-12-09"
+    "last_date": "2026-12-10"
   },
   "machines": {
     "SCALP": {
-      "ts": 1796936123429,
+      "ts": 1796936443287,
       "regime": "TREND_BEAR",
       "bias": 0,
-      "gate": null,
-      "stages": {
-        "sweeps": 13,
-        "reversal_internal_sweep": 7,
-        "no_mss": 6
-      },
-      "rejects": {}
+      "gate": "market closed / pre-close window",
+      "stages": {}
     },
     "INTRADAY": {
-      "ts": 1796936123429,
+      "ts": 1796936443287,
       "regime": "REVERSAL",
       "bias": 0,
-      "gate": null,
-      "stages": {
-        "sweeps": 18,
-        "no_mss": 9,
-        "reversal_internal_sweep": 8,
-        "mss": 1,
-        "poi": 1,
-        "zone_touched": 2
-      },
-      "rejects": {}
+      "gate": "market closed / pre-close window",
+      "stages": {}
     }
   },
   "counters": {
     "seq": 0
   },
   "last_run": {
-    "ts": 1796936123429,
+    "ts": 1796936443287,
     "issues": [],
-    "spread": 0.11084,
+    "spread": 0.11079,
     "spread_note": "measured",
     "stats": {
       "total": 0,
