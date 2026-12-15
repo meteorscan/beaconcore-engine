@@ -3,8 +3,8 @@
   "engine": "AURELION",
   "version": "1.1.0",
   "created_ts": 1796323528265,
-  "updated_ts": 1797349833462,
-  "run_count": 2647,
+  "updated_ts": 1797350131208,
+  "run_count": 2648,
   "meta": {
     "name": "xyz:GOLD",
     "szDecimals": 4,
@@ -18,7 +18,7 @@
       "dir": "SHORT",
       "created_ts": 1797346523185,
       "valid_from_ts": 1797346800000,
-      "replay_ts": 1797349500000,
+      "replay_ts": 1797349800000,
       "expires_ts": 1797351923185,
       "max_hold_ms": 21600000,
       "status": "PENDING",
@@ -95,7 +95,7 @@
   },
   "machines": {
     "SCALP": {
-      "ts": 1797349832068,
+      "ts": 1797350129819,
       "regime": "REVERSAL",
       "bias": -1,
       "gate": null,
@@ -107,12 +107,14 @@
         "poi": 1,
         "zone_touched": 8,
         "rr_below_min": 1,
-        "entry_too_far": 2
+        "candidates": 2
       },
-      "rejects": {}
+      "rejects": {
+        "event already used": 2
+      }
     },
     "INTRADAY": {
-      "ts": 1797349832068,
+      "ts": 1797350129819,
       "regime": "VOL_EXPANSION",
       "bias": 1,
       "gate": null,
@@ -132,9 +134,9 @@
     "last_signal_ts": 1797346523185
   },
   "last_run": {
-    "ts": 1797349832068,
+    "ts": 1797350129819,
     "issues": [],
-    "spread": 0.11089,
+    "spread": 0.11107,
     "spread_note": "measured",
     "stats": {
       "total": 1,
