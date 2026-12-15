@@ -146,8 +146,8 @@ DAY_MS = 86_400_000
 WEEK_MS = 7 * DAY_MS
 
 DATA_DIR = os.environ.get("FLASHPOINT_DIR") or os.path.dirname(os.path.abspath(__file__))
-STATE_PATH = os.path.join(DATA_DIR, "flashpoint_state.json")
-CANDLE_PATH = os.path.join(DATA_DIR, "flashpoint_candles.json")
+STATE_PATH = os.path.join(DATA_DIR, "state.json")
+CANDLE_PATH = os.path.join(DATA_DIR, "candle_cache.json")
 LOCK_PATH = os.path.join(DATA_DIR, "flashpoint.lock")
 HUNG_PATH = os.path.join(DATA_DIR, "flashpoint.hung")
 CRASH_PATH = os.path.join(DATA_DIR, "flashpoint.crash")
