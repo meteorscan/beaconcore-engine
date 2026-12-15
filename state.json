@@ -1,10 +1,29 @@
 {
   "v": 1,
   "first_run_ms": 1797357938202,
-  "sent": {},
-  "trades": [],
+  "sent": {
+    "OTT|1h|1797357600000|1|-": 1797361250569
+  },
+  "trades": [
+    {
+      "id": "OTT|1h|1797357600000|1|-",
+      "kind": "OTT",
+      "tf": "1h",
+      "dir": 1,
+      "label": "OTT cross",
+      "grade": "-",
+      "score": 0,
+      "entry": 3718.1,
+      "sl": 3699.8296232262223,
+      "tp": 3745.5055651606663,
+      "rr": 1.5,
+      "entry_ms": 1797361200000,
+      "status": "open",
+      "checked_to": 1797361200000
+    }
+  ],
   "health": {},
-  "last_signal_ms": null,
+  "last_signal_ms": 1797361250569,
   "last_summary_date": null,
   "quarantine_pending": false
 }
