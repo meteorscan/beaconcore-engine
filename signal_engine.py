@@ -865,12 +865,16 @@ def analyze_tf(tf, rows, h4_rows, trace=False, smc_cfg=None, ott_cfg=None):
 # =============================================================================
 # PERSISTENCE (atomic JSON, backup, corrupt-file recovery)
 # =============================================================================
-def atomic_write_json(path: str, obj: Any) -> None:
+def atomic_write_json(path: str, obj: Any, indent: int | None = None) -> None:
     d = os.path.dirname(path) or "."
     fd, tmp = tempfile.mkstemp(prefix=os.path.basename(path) + ".", suffix=".tmp", dir=d)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(obj, f, separators=(",", ":"))
+            if indent:
+                json.dump(obj, f, indent=indent, ensure_ascii=False)
+                f.write("\n")
+            else:
+                json.dump(obj, f, separators=(",", ":"))
             f.flush()
             os.fsync(f.fileno())
         if os.path.exists(path):
@@ -1526,7 +1530,7 @@ def run_once(offline: bool = False) -> int:
             # from MIDAS: fail closed (also catches a delisted/renamed instrument)
             log.error("instrument check failed: %s", e)
             health.alert("api_instrument", f"instrument check failed, run aborted: {e}")
-            atomic_write_json(STATE_PATH, state)
+            atomic_write_json(STATE_PATH, state, indent=2)
             return 1
         for tf in ENG.timeframes + (htf,):
             try:
@@ -1605,7 +1609,7 @@ def run_once(offline: bool = False) -> int:
     if quarantine and analysis_complete:
         state["quarantine_pending"] = False
     # PATCH #1: alerts are out, so persist dedupe keys + new trades NOW; nothing after this may lose them.
-    atomic_write_json(STATE_PATH, state)
+    atomic_write_json(STATE_PATH, state, indent=2)
 
     try:
         resolve_trades(state, data.get(ENG.tracking_timeframe, []), make_spread_getter(client))
@@ -1619,7 +1623,7 @@ def run_once(offline: bool = False) -> int:
         health.alert("post_delivery", f"post-delivery stage crashed: {type(e).__name__}: {e}")
     cut = now_ms - ENG.sent_keep_days * DAY_MS
     state["sent"] = {k: v for k, v in state["sent"].items() if v >= cut}
-    atomic_write_json(STATE_PATH, state)
+    atomic_write_json(STATE_PATH, state, indent=2)
     if client is not None:
         save_cache(cache)
     ping_heartbeat()
