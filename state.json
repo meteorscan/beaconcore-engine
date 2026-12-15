@@ -3,8 +3,8 @@
   "engine": "AURELION",
   "version": "1.1.0",
   "created_ts": 1796323528265,
-  "updated_ts": 1797352246986,
-  "run_count": 2655,
+  "updated_ts": 1797352538513,
+  "run_count": 2656,
   "meta": {
     "name": "xyz:GOLD",
     "szDecimals": 4,
@@ -18,16 +18,16 @@
       "dir": "SHORT",
       "created_ts": 1797346523185,
       "valid_from_ts": 1797346800000,
-      "replay_ts": 1797351900000,
+      "replay_ts": 1797352200000,
       "expires_ts": 1797351923185,
       "max_hold_ms": 21600000,
-      "status": "PENDING",
+      "status": "EXPIRED",
       "filled": false,
       "fill_ts": null,
-      "resolved_ts": null,
+      "resolved_ts": 1797352200000,
       "r": null,
       "exit_px": null,
-      "reason": "",
+      "reason": "pending expired unfilled",
       "entry_lo": 3705.1,
       "entry_hi": 3710.0,
       "ref": 3705.1,
@@ -63,7 +63,7 @@
       "engine_version": "1.1.0",
       "notified": {
         "new": true,
-        "final": false
+        "final": true
       }
     }
   },
@@ -95,7 +95,7 @@
   },
   "machines": {
     "SCALP": {
-      "ts": 1797352245482,
+      "ts": 1797352536523,
       "regime": "RANGE",
       "bias": -1,
       "gate": null,
@@ -106,14 +106,15 @@
         "mss": 1,
         "poi": 1,
         "zone_touched": 8,
-        "candidates": 3
+        "candidates": 1,
+        "entry_too_far": 2
       },
       "rejects": {
-        "event already used": 3
+        "event already used": 1
       }
     },
     "INTRADAY": {
-      "ts": 1797352245482,
+      "ts": 1797352536523,
       "regime": "VOL_EXPANSION",
       "bias": 1,
       "gate": null,
@@ -133,26 +134,26 @@
     "last_signal_ts": 1797346523185
   },
   "last_run": {
-    "ts": 1797352245482,
+    "ts": 1797352536523,
     "issues": [],
-    "spread": 0.111,
+    "spread": 0.11088,
     "spread_note": "measured",
     "stats": {
       "total": 1,
-      "open": 1,
-      "resolved": 0,
+      "open": 0,
+      "resolved": 1,
       "filled": 0,
       "tp": 0,
       "sl": 0,
       "time_exits": 0,
-      "expired_unfilled": 0,
+      "expired_unfilled": 1,
       "invalidated": 0,
       "net_r": 0,
       "avg_r": null,
       "win_rate": null,
       "pf": null,
-      "fill_rate": null,
-      "expiry_rate": null
+      "fill_rate": 0.0,
+      "expiry_rate": 1.0
     }
   }
 }
