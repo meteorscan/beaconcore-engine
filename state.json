@@ -3,15 +3,73 @@
   "engine": "AURELION",
   "version": "1.1.0",
   "created_ts": 1796323528265,
-  "updated_ts": 1797346231439,
-  "run_count": 2635,
+  "updated_ts": 1797346525387,
+  "run_count": 2636,
   "meta": {
     "name": "xyz:GOLD",
     "szDecimals": 4,
     "price_dec_max": 2
   },
-  "signals": {},
-  "used_events": {},
+  "signals": {
+    "AUR-SC-202612151455-1-3960bf": {
+      "id": "AUR-SC-202612151455-1-3960bf",
+      "profile": "SCALP",
+      "d": -1,
+      "dir": "SHORT",
+      "created_ts": 1797346523185,
+      "valid_from_ts": 1797346800000,
+      "replay_ts": 1797346799999,
+      "expires_ts": 1797351923185,
+      "max_hold_ms": 21600000,
+      "status": "PENDING",
+      "filled": false,
+      "fill_ts": null,
+      "resolved_ts": null,
+      "r": null,
+      "exit_px": null,
+      "reason": "",
+      "entry_lo": 3705.1,
+      "entry_hi": 3710.0,
+      "ref": 3705.1,
+      "sl": 3721.2,
+      "tp": 3670.6,
+      "risk": 16.09999999999991,
+      "cost": 2.3339204999999996,
+      "r_unit": 18.433920499999907,
+      "net_rr": 1.7449,
+      "score": 81,
+      "breakdown": {
+        "smc": 49.0,
+        "tech": 20.0,
+        "ctx": 12
+      },
+      "need": 64,
+      "regime": "REVERSAL",
+      "setup": "CONTINUATION",
+      "poi": "OB_MTF",
+      "sweep": "SSL_MTF",
+      "zone": "OB",
+      "session": "NEWYORK",
+      "smc": "SSL_MTF sweep → CHOCH+disp → OB retest | POI OB_MTF | CONTINUATION",
+      "events": {
+        "poi_ts": 1797233400000,
+        "sweep_ts": 1797340800000,
+        "mss_ts": 1797342000000,
+        "retest_ts": 1797346500000,
+        "entry_ts": 1797346500000
+      },
+      "tp_kind": "MTF_H",
+      "dec": 1,
+      "engine_version": "1.1.0",
+      "notified": {
+        "new": true,
+        "final": false
+      }
+    }
+  },
+  "used_events": {
+    "SCALP|-1|1797340800000|1797342000000": 1797346523185
+  },
   "learning": {
     "adjustments": {},
     "log": [],
@@ -37,26 +95,25 @@
   },
   "machines": {
     "SCALP": {
-      "ts": 1797346229874,
+      "ts": 1797346523185,
       "regime": "REVERSAL",
       "bias": -1,
       "gate": null,
       "stages": {
         "sweeps": 14,
         "no_mss": 8,
-        "reversal_internal_sweep": 4,
-        "mss": 2,
-        "poi": 2,
-        "zone_touched": 14,
-        "rr_below_min": 5,
-        "entry_too_far": 1,
-        "mtf_reject": 1,
-        "retest_not_near": 3
+        "reversal_internal_sweep": 3,
+        "mss": 3,
+        "poi": 3,
+        "late_setup": 4,
+        "zone_touched": 21,
+        "rr_below_min": 1,
+        "candidates": 2
       },
       "rejects": {}
     },
     "INTRADAY": {
-      "ts": 1797346229874,
+      "ts": 1797346523185,
       "regime": "VOL_EXPANSION",
       "bias": 1,
       "gate": null,
@@ -74,16 +131,17 @@
     }
   },
   "counters": {
-    "seq": 0
+    "seq": 1,
+    "last_signal_ts": 1797346523185
   },
   "last_run": {
-    "ts": 1797346229874,
+    "ts": 1797346523185,
     "issues": [],
-    "spread": 0.1109,
+    "spread": 0.11086,
     "spread_note": "measured",
     "stats": {
-      "total": 0,
-      "open": 0,
+      "total": 1,
+      "open": 1,
       "resolved": 0,
       "filled": 0,
       "tp": 0,
