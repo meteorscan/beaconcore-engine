@@ -314,13 +314,18 @@ class Telegram:
         self.chat = os.environ.get("TG_CHAT_ID", "").strip()
         self.enabled = bool(self.token and self.chat)
 
-    def send(self, text: str) -> bool:
+    last_id = None      # message_id of the most recent successful send (used to thread result replies)
+
+    def send(self, text: str, reply_to: int | None = None) -> bool:
         if not self.enabled:
             log.warning("telegram disabled: missing TG_BOT_TOKEN/TG_CHAT_ID")
             return False
+        self.last_id = None
         url = f"https://api.telegram.org/bot{self.token}/sendMessage"
         body = {"chat_id": self.chat, "text": safe_truncate(text), "parse_mode": "HTML",
                 "disable_web_page_preview": True}
+        if reply_to:                    # thread under the original signal; still sends if that message was deleted
+            body["reply_parameters"] = {"message_id": int(reply_to), "allow_sending_without_reply": True}
         for a in range(4):
             try:
                 r = requests.post(url, json=body, timeout=(5, 20))
@@ -329,6 +334,10 @@ class Telegram:
                 time.sleep(min(20.0, 2 ** a + random.random()))
                 continue
             if r.status_code == 200:
+                try:
+                    self.last_id = int(r.json()["result"]["message_id"])
+                except (ValueError, KeyError, TypeError):
+                    self.last_id = None
                 return True
             if r.status_code == 429:
                 try:
@@ -1191,8 +1200,12 @@ def deliver(cands: list, state: dict, tg, now_ms: int, quarantine: bool = False)
         if not quarantine:
             state["last_signal_ms"] = now_ms
             kind = "SMC+OTT" if ott else "SMC"
+            mid = getattr(tg, "last_id", None)          # Telegram message_id of the alert, for threaded results
             for s in smc:
-                state["trades"].append(trade_from_signal(s, kind))
+                tr_ = trade_from_signal(s, kind)
+                if mid:
+                    tr_["msg_id"] = mid
+                state["trades"].append(tr_)
             if ott and not smc and ENG.track_ott_only:
                 for s in ott:
                     t = ott_trade(s)
@@ -1286,7 +1299,9 @@ def flush_result_notifications(state: dict, tg, now_ms: int) -> int:
         if now_ms - tr.get("exit_ms", 0) > DAY_MS:
             tr["notified"] = True
             continue
-        if tg.send(result_message(tr)):
+        mid = tr.get("msg_id")
+        ok = tg.send(result_message(tr), reply_to=mid) if mid else tg.send(result_message(tr))
+        if ok:
             tr["notified"] = True
             n += 1
     return n
@@ -1769,12 +1784,15 @@ def synth_rows(n: int, tf_ms: int, start_ms: int, seed: int = 7, base: float = 4
 
 class FakeTg:
     def __init__(self, results=None):
-        self.results, self.msgs = list(results or []), []
+        self.results, self.msgs, self.replies, self.last_id, self._n = list(results or []), [], [], None, 1000
 
-    def send(self, text):
+    def send(self, text, reply_to=None):
         ok = self.results.pop(0) if self.results else True
         if ok:
             self.msgs.append(text)
+            self.replies.append(reply_to)
+            self._n += 1
+            self.last_id = self._n
         return ok
 
 
@@ -1959,6 +1977,24 @@ class FlashpointTests(unittest.TestCase):
         self.assertEqual(tr["status"], "TP")
         self.assertGreater(tr["ideal_net_r"], tr["net_r"])   # the delay cost shows up as lost R
         self.assertIn("vs", build_summary(st, e + 3_600_000))
+
+    def test_result_replies_to_signal(self):
+        st = new_state(0)
+        tg = FakeTg()
+        bar = 10_000_000_000
+        sig = _mk_sig("SMC", bar, 1, "1:Bu-OB")
+        deliver([sig], st, tg, bar + 900_000)
+        tr = st["trades"][0]
+        self.assertEqual(tr["msg_id"], tg.last_id)            # alert's message_id saved on the trade
+        alert_id = tr["msg_id"]
+        resolve_trades(st, [[tr["entry_ms"], 100, 104, 100, 103, 1]], lambda: 0.0)   # TP
+        self.assertEqual(flush_result_notifications(st, tg, tr["exit_ms"] + 60_000), 1)
+        self.assertEqual(tg.replies[-1], alert_id)            # result threaded under the alert
+        old = {"status": "SL", "notified": False, "exit_ms": 5, "dir": 1, "tf": "15m", "label": "x", "grade": "B",
+               "score": 4, "net_pct": -1.0, "net_r": -1.0, "spread_pct": 0.0, "entry": 1, "sl": 1, "tp": 1}
+        st["trades"].append(old)                              # pre-upgrade trade: no msg_id -> plain message
+        flush_result_notifications(st, tg, 10)
+        self.assertIsNone(tg.replies[-1])
 
     def test_deduplication(self):
         st = new_state(0)
