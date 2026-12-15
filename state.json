@@ -1,1 +1,10 @@
-{}
+{
+  "v": 1,
+  "first_run_ms": 1797357938202,
+  "sent": {},
+  "trades": [],
+  "health": {},
+  "last_signal_ms": null,
+  "last_summary_date": null,
+  "quarantine_pending": false
+}
