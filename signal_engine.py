@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
-"""AURELION v1.1.0 - institutional gold signal engine (SMC/ICT, SCALP + INTRADAY).
+"""FLASHPOINT 1.1.3 - xyz:GOLD signal engine (Hyperliquid), ported from Pine v6.
 
-Single automatic pass: load state -> validate instrument/data -> monitor open
-signals -> analyze -> send -> stats -> daily summary -> atomic save -> exit.
+Run once per scheduler tick (every 5 min):   python flashpoint.py
+Tools:  --replay TF | --parity TF file.csv [--htf-csv file4h.csv] | --dump-funnel | --test | --offline
+        --msb-guard dead|lagged  (override SMC.msb_guard; use with --parity/--replay to settle the ta.change question)
+Env:    TG_BOT_TOKEN, TG_CHAT_ID (required to send), FLASHPOINT_DIR (state dir, default: script dir),
+        FLASHPOINT_HEARTBEAT_URL (optional dead-man's-switch URL, GET after every completed run)
+Pine is the source of truth; places where the port had to interpret Pine are tagged "# DECISION:".
 """
 from __future__ import annotations
 
+import argparse
 import bisect
-import hashlib
+import csv
 import html
 import json
 import logging
@@ -16,144 +21,158 @@ import os
 import random
 import shutil
 import sys
+import tempfile
 import time
-import traceback
+import unittest
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace as dc_replace
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional
+from typing import Any
 
 import requests
 
-# ============================================================================
-# CONSTANTS
-# ============================================================================
-ENGINE_NAME = "AURELION"
-ENGINE_VERSION = "1.1.0"
-SCHEMA_VERSION = 1
-STATE_FILE = "state.json"
-CANDLE_FILE = "candle_cache.json"
+try:  # single-instance lock (POSIX only; silently skipped elsewhere)
+    import fcntl
+except ImportError:  # pragma: no cover
+    fcntl = None
 
-HL_URL = "https://api.hyperliquid.xyz/info"
-DEX = "xyz"
-COIN = "xyz:GOLD"
-MANILA = timezone(timedelta(hours=8))
-
-MIN = 60_000
-HOUR = 3_600_000
-DAY = 86_400_000
-TF_MS = {"5m": 5 * MIN, "15m": 15 * MIN, "1h": HOUR, "4h": 4 * HOUR}
-TFS = ("5m", "15m", "1h", "4h")
-CACHE_LEN = {"5m": 900, "15m": 700, "1h": 600, "4h": 400}
-MIN_ROWS = 250
-OVERLAP = 3
-STALE_TOL = {"5m": 4, "15m": 3, "1h": 3, "4h": 3}
-GAP_WINDOW = {"5m": 120, "15m": 100, "1h": 80, "4h": 60}
-GAP_MAX = {"5m": 8, "15m": 6, "1h": 4, "4h": 3}
-MAX_CANDLE_RANGE = 0.08
-PRICE_DIVERGENCE = 0.02
-
-# Cost model (assumptions, see report): per-side fee as fraction of price, spread floor/fallback.
-FEE_PER_SIDE = 0.0003
-MIN_SPREAD_PCT = 0.00003
-FALLBACK_SPREAD_PCT = 0.0001
-MIN_NET_RR = 1.7
-
-SWEEP_MIN_DEPTH = 0.05
-SWEEP_MAX_DEPTH = 3.0
-STRUCT_MAX_AGE = 60
-EQ_MAX_SEP = 80
-POI_TAP_TOL = 0.5
-ZONE_DISP = 1.0
-MTF_MAX_POS = 0.75
-
-MAX_OPEN_TOTAL = 3
-DAILY_R_LIMIT = -3.0
-CONSEC_LOSS_LIMIT = 3
-CONSEC_PAUSE_MS = 6 * HOUR
-BREAKER_WINDOW = 12
-BREAKER_MIN_N = 8
-BREAKER_NET_R = -5.0
-BREAKER_PAUSE_MS = 24 * HOUR
-NOTIFY_TTL_MS = 20 * MIN
-DUP_WINDOW_MS = 4 * HOUR
-USED_EVENT_TTL_MS = 7 * DAY
-ALERT_MIN_GAP_MS = 3 * HOUR
-SILENCE_ALERT_MS = 48 * HOUR
-SILENCE_GAP_MS = 12 * HOUR
-
-# v1.1.0 execution tuning
-ENTRY_NEAR_ATR = {"SCALP": 0.30, "INTRADAY": 0.35}   # limit sits up to this far above the zone edge (never above market)
-SL_FLUSH_ATR = {"SCALP": 0.55, "INTRADAY": 0.65}     # minimum stop buffer beyond structure (liquidity-flush room)
-SL_SPREAD_MULT = 3.0                                 # ...and at least this many spreads
-SL_LEVEL_CLEAR = 0.20                                # stop sits this many ATR beyond a nearby liquidity pool / round number
-ROUND_STEP = 10.0                                    # gold round-number grid where stops cluster
-SUMMARY_HOUR_UTC = 21
-CALIB_MIN_N = 20
-CALIB_BAND = 6
-LEARN_MIN_N = 15
-LEARN_LOG_MAX = 1000
-ADJ_KEY_MIN, ADJ_KEY_MAX = -2, 4
-ADJ_TOTAL_MIN, ADJ_TOTAL_MAX = -3, 8
-
-REGIME_TIGHT = {
-    "TREND_BULL": 0, "TREND_BEAR": 0, "VOL_EXPANSION": 2, "REVERSAL": 2,
-    "VOL_CONTRACTION": 3, "RANGE": 4, "CONSOLIDATION": 4,
-}
-CHOPPY = {"RANGE", "CONSOLIDATION", "VOL_CONTRACTION"}
-
-log = logging.getLogger("aurelion")
+# =============================================================================
+# CONFIG (every setting lives here)
+# =============================================================================
 
 
 @dataclass(frozen=True)
-class Profile:
-    name: str
-    htf: str
-    mtf: str
-    ltf: str
-    n_ltf: int
-    n_mtf: int
-    n_htf: int
-    min_score: int
-    disp_mult: float
-    lookback: int
-    max_mss_delay: int
-    max_setup_age: int
-    max_entry_dist: float
-    sl_buffer: float
-    min_risk: float
-    max_risk: float
-    tp_cap: float
-    tp_buffer: float
-    zone_max: float
-    pending_expiry_ms: int
-    max_hold_ms: int
-    loss_cooldown_ms: int
-    signal_gap_ms: int
-    max_open: int
+class OttParams:
+    src: str = "close"      # only "close" is supported
+    length: int = 2
+    percent: float = 1.4
+    ma_type: str = "VAR"    # "VAR" | "WWMA"
 
 
-PROFILES = {
-    "SCALP": Profile("SCALP", "1h", "15m", "5m", 2, 3, 3, 62, 0.9, 220, 16, 36, 1.8,
-                     0.30, 0.8, 5.0, 6.0, 0.15, 1.5, 90 * MIN, 6 * HOUR, 45 * MIN, 20 * MIN, 2),
-    "INTRADAY": Profile("INTRADAY", "4h", "1h", "15m", 2, 3, 3, 60, 0.9, 180, 14, 30, 2.2,
-                        0.30, 0.8, 5.5, 6.5, 0.15, 1.5, 6 * HOUR, 48 * HOUR, 3 * HOUR, 60 * MIN, 2),
-}
+@dataclass(frozen=True)
+class SmcConfig:
+    # internal OTT: also drives the 4h filter (Pine defaults: close, 2, 1.4, VAR)
+    ott: OttParams = field(default_factory=lambda: OttParams("close", 2, 1.4, "VAR"))
+    use_htf: bool = True
+    htf_tf: str = "4h"              # Pine input 240
+    req_htf: bool = True            # hard-require HTF agreement
+    req_ltf: bool = True            # require LTF OTT agreement (Pine default on)
+    max_touches: int = 2            # "max retests"
+    min_score: int = 4
+    sweep_len: int = 10
+    use_atr_filter: bool = True
+    atr_len: int = 14
+    atr_min_mult: float = 0.3
+    atr_max_mult: float = 3.0
+    use_rr_filter: bool = True
+    min_rr: float = 1.5
+    sl_buffer_pct: float = 0.1
+    # Pine defaults (Appendix A)
+    zigzag_len: int = 9
+    fib_factor: float = 0.33
+    use_ote: bool = True
+    ote_depth: float = 0.79         # oteTop/oteBot use (1 - 0.79)
+    req_rejection: bool = True
+    bb_req_rejection: bool = True
+    require_fvg: bool = False
+    use_confluence: bool = True
+    confluence_only: bool = False
+    show_bu_ob: bool = True
+    show_bu_bb: bool = True
+    show_be_ob: bool = True
+    show_be_bb: bool = True
+    max_zones: int = 16
+    # DECISION: Pine reads ta.change(msb_market) BEFORE msb_market is reassigned on the same bar.
+    # "dead"   = change is always 0 -> valuewhen never fires -> the "unchanged since last flip" guard is inert.
+    # "lagged" = change sees the previous bar's flip (alternative reading of Pine's ta.* runtime).
+    # Default "dead" (series-history semantics). Use --parity against your chart to confirm.
+    msb_guard: str = "dead"
 
 
-# ============================================================================
-# TIME / SESSION HELPERS
-# ============================================================================
+@dataclass(frozen=True)
+class OttSignalConfig:
+    ott: OttParams = field(default_factory=lambda: OttParams("close", 7, 1.4, "WWMA"))
+    support_cross_signals: bool = True      # crossover/crossunder(MAvg, OTT[2])
+    price_cross_signals: bool = False       # off (not defined in Appendix A; must stay False)
+    color_change_signals: bool = False      # off (not defined in Appendix A; must stay False)
+
+
+@dataclass(frozen=True)
+class EngineConfig:
+    timeframes: tuple = ("5m", "15m", "1h")
+    htf_timeframe: str = "4h"
+    tracking_timeframe: str = "5m"          # candles used to resolve TP/SL
+    min_bars: int = 3000                    # closed bars cached per signal TF (at least)
+    htf_min_bars: int = 500                 # closed 4h bars cached (at least)
+    min_valid_bars: int = 300               # below this a TF is "bad data"
+    min_valid_htf_bars: int = 200           # from MIDAS (stricter than the old 60): OTT trailing state needs history
+    stale_bars: int = 1                     # from MIDAS: data may lag this many bars (cron can fire before the last candle posts)
+    gap_tolerance: int = 0                  # from MIDAS: missing open-market bars tolerated inside the recent window
+    gap_check_bars: int = 200               # DECISION: gaps only block when inside the most recent N bars
+    page_bars: int = 1000                   # candles requested per API page
+    send_window_s: int = 20 * 60            # send only bars closed within this window
+    entry_freshness: bool = True            # skip a signal whose entry is no longer near the market at send time
+    max_chase_r: float = 0.25               # skip if price already ran this many R beyond entry (in trade direction)
+    max_adverse_r: float = 0.5              # skip if price moved this many R against entry (toward SL)
+    limit_near_market: bool = True          # SMC entry = limit placed at the live touch (not the stale bar close), so it fills
+    limit_cross_pct: float = 0.01           # % placed THROUGH the touch (long: above ask, short: below bid) to guarantee a fill
+    block_when_market_closed: bool = True   # block new signals when market_closed or Fri >= 19:00 UTC
+    fee_per_side_pct: float = 0.03          # reporting only, never gates signals
+    notify_results: bool = True             # message when a tracked SMC signal resolves
+    track_ott_only: bool = True             # paper-track OTT-only signals so the summary can report their win rate
+    ott_only_tp_r: float = 1.5              # ASSUMED rule for OTT-only: SL = OTT line, TP = this many R. Reporting only.
+    no_signal_alert_hours: float = 48.0
+    # DECISION: count only market-open hours, otherwise every weekend would raise the alert
+    no_signal_open_hours_only: bool = True
+    no_signal_realert_s: int = 24 * 3600
+    health_min_interval_s: int = 6 * 3600
+    summary_hour_utc: int = 21
+    price_display_decimals: int = 1         # decimals shown for Entry/SL/TP/prices in Telegram (display only)
+    sent_keep_days: int = 7
+    closed_trades_keep: int = 1000
+    run_deadline_s: int = 240               # PATCH #7: hard wall-clock budget for API calls in one run (< scheduler tick)
+    hung_alert_s: int = 900                 # PATCH #7: lock held longer than this -> previous run is considered hung
+    hung_realert_s: int = 6 * 3600
+    settle_s: int = 10                      # PATCH #4: wait this long after a bar boundary so the exchange finalizes the candle
+    crash_realert_s: int = 3600             # PATCH hygiene: unhandled-exception alert rate limit
+
+
+SMC = SmcConfig()
+OTT_SIG = OttSignalConfig()
+ENG = EngineConfig()
+
+TF_MS = {"5m": 300_000, "15m": 900_000, "1h": 3_600_000, "4h": 14_400_000}
+DAY_MS = 86_400_000
+WEEK_MS = 7 * DAY_MS
+
+DATA_DIR = os.environ.get("FLASHPOINT_DIR") or os.path.dirname(os.path.abspath(__file__))
+STATE_PATH = os.path.join(DATA_DIR, "flashpoint_state.json")
+CANDLE_PATH = os.path.join(DATA_DIR, "flashpoint_candles.json")
+LOCK_PATH = os.path.join(DATA_DIR, "flashpoint.lock")
+HUNG_PATH = os.path.join(DATA_DIR, "flashpoint.hung")
+CRASH_PATH = os.path.join(DATA_DIR, "flashpoint.crash")
+
+log = logging.getLogger("flashpoint")
+PHT = timezone(timedelta(hours=8))
+PRICE_DEC = 1  # replaced at runtime from the instrument meta (capped by ENG.price_display_decimals)
+
+# =============================================================================
+# APPENDIX B (unchanged apart from imports above)
+# =============================================================================
+HL_URL = "https://api.hyperliquid.xyz/info"
+DEX, COIN = "xyz", "xyz:GOLD"
+MAX_CANDLE_RANGE = 0.08
+ENGINE_NAME, ENGINE_VERSION = "FLASHPOINT", "1.1.3"
+
+def settle_delay_s(now_ms: int) -> float:
+    """PATCH #4: seconds to wait so the just-closed candle is final. Every TF boundary is a multiple of 5m,
+    so one check covers all timeframes. Waiting (not skipping) keeps alert latency at ~settle_s."""
+    since = now_ms % min(TF_MS.values())
+    return max(0.0, (ENG.settle_s * 1000 - since) / 1000)
+
+
 def utc_dt(ms: int) -> datetime:
     return datetime.fromtimestamp(ms / 1000, tz=timezone.utc)
-
-
-def manila_str(ms: int) -> str:
-    return datetime.fromtimestamp(ms / 1000, tz=MANILA).strftime("%Y-%m-%d %H:%M")
-
-
-def utc_date(ms: int) -> str:
-    return utc_dt(ms).strftime("%Y-%m-%d")
 
 
 def market_closed(ms: int) -> bool:
@@ -173,415 +192,6 @@ def entry_blocked(ms: int) -> bool:
     return market_closed(ms) or (dt.weekday() == 4 and dt.hour >= 19)
 
 
-def session_of(ms: int) -> str:
-    h = utc_dt(ms).hour
-    if h < 7:
-        return "ASIAN"
-    if h < 12:
-        return "LONDON"
-    if h < 21:
-        return "NEWYORK"
-    return "OFF"
-
-
-def next_close_start(ms: int) -> int:
-    day0 = (ms // DAY) * DAY
-    t = day0 + 21 * HOUR
-    return t if t > ms else t + DAY
-
-
-def esc(x: Any) -> str:
-    return html.escape(str(x), quote=False)
-
-
-# ============================================================================
-# SERIES + INDICATORS
-# ============================================================================
-class Series:
-    __slots__ = ("tf", "iv", "t", "o", "h", "l", "c", "v", "n")
-
-    def __init__(self, tf: str, rows: list):
-        self.tf = tf
-        self.iv = TF_MS[tf]
-        self.t = [int(r[0]) for r in rows]
-        self.o = [float(r[1]) for r in rows]
-        self.h = [float(r[2]) for r in rows]
-        self.l = [float(r[3]) for r in rows]
-        self.c = [float(r[4]) for r in rows]
-        self.v = [float(r[5]) for r in rows]
-        self.n = len(rows)
-
-    def close_ts(self, i: int) -> int:
-        return self.t[i] + self.iv
-
-    def mirror(self) -> "Series":
-        m = Series.__new__(Series)
-        m.tf, m.iv, m.t, m.v, m.n = self.tf, self.iv, self.t, self.v, self.n
-        m.o = [-x for x in self.o]
-        m.h = [-x for x in self.l]
-        m.l = [-x for x in self.h]
-        m.c = [-x for x in self.c]
-        return m
-
-
-def ema(vals: list, p: int) -> list:
-    out: list = [None] * len(vals)
-    if len(vals) < p:
-        return out
-    k = 2.0 / (p + 1)
-    s = sum(vals[:p]) / p
-    out[p - 1] = s
-    for i in range(p, len(vals)):
-        s = vals[i] * k + s * (1 - k)
-        out[i] = s
-    return out
-
-
-def wilder_atr(h: list, l: list, c: list, p: int = 14) -> list:
-    n = len(c)
-    out: list = [None] * n
-    if n <= p:
-        return out
-    tr = [0.0] * n
-    tr[0] = h[0] - l[0]
-    for i in range(1, n):
-        tr[i] = max(h[i] - l[i], abs(h[i] - c[i - 1]), abs(l[i] - c[i - 1]))
-    a = sum(tr[1:p + 1]) / p
-    out[p] = a
-    for i in range(p + 1, n):
-        a = (a * (p - 1) + tr[i]) / p
-        out[i] = a
-    return out
-
-
-def rsi_series(c: list, p: int = 14) -> list:
-    n = len(c)
-    out: list = [None] * n
-    if n <= p:
-        return out
-    g = ls = 0.0
-    for i in range(1, p + 1):
-        d = c[i] - c[i - 1]
-        g += max(d, 0.0)
-        ls += max(-d, 0.0)
-    ag, al = g / p, ls / p
-    out[p] = 100.0 if al == 0 else 100.0 - 100.0 / (1 + ag / al)
-    for i in range(p + 1, n):
-        d = c[i] - c[i - 1]
-        ag = (ag * (p - 1) + max(d, 0.0)) / p
-        al = (al * (p - 1) + max(-d, 0.0)) / p
-        out[i] = 100.0 if al == 0 else 100.0 - 100.0 / (1 + ag / al)
-    return out
-
-
-def adx_series(h: list, l: list, c: list, p: int = 14) -> list:
-    n = len(c)
-    out: list = [None] * n
-    if n < 2 * p + 1:
-        return out
-    pdm, mdm, tr = [0.0] * n, [0.0] * n, [0.0] * n
-    for i in range(1, n):
-        up, dn = h[i] - h[i - 1], l[i - 1] - l[i]
-        pdm[i] = up if (up > dn and up > 0) else 0.0
-        mdm[i] = dn if (dn > up and dn > 0) else 0.0
-        tr[i] = max(h[i] - l[i], abs(h[i] - c[i - 1]), abs(l[i] - c[i - 1]))
-    st, sp, sm = sum(tr[1:p + 1]), sum(pdm[1:p + 1]), sum(mdm[1:p + 1])
-
-    def dxv() -> float:
-        if st <= 0:
-            return 0.0
-        pdi, mdi = 100 * sp / st, 100 * sm / st
-        s = pdi + mdi
-        return 100 * abs(pdi - mdi) / s if s > 0 else 0.0
-
-    dx: list = [None] * n
-    dx[p] = dxv()
-    for i in range(p + 1, n):
-        st = st - st / p + tr[i]
-        sp = sp - sp / p + pdm[i]
-        sm = sm - sm / p + mdm[i]
-        dx[i] = dxv()
-    a = sum(dx[p:2 * p]) / p
-    out[2 * p - 1] = a
-    for i in range(2 * p, n):
-        a = (a * (p - 1) + dx[i]) / p
-        out[i] = a
-    return out
-
-
-def vwap_series(s: Series) -> list:
-    out: list = [None] * s.n
-    day, pv, vv = None, 0.0, 0.0
-    for i in range(s.n):
-        d = s.t[i] // DAY
-        if d != day:
-            day, pv, vv = d, 0.0, 0.0
-        tp = (s.h[i] + s.l[i] + s.c[i]) / 3.0
-        pv += tp * s.v[i]
-        vv += s.v[i]
-        out[i] = pv / vv if vv > 0 else None
-    return out
-
-
-def rel_volume(v: list, i: int, p: int = 20) -> Optional[float]:
-    if i < p or i >= len(v):
-        return None
-    avg = sum(v[i - p:i]) / p
-    return v[i] / avg if avg > 0 else None
-
-
-def volume_reliable(v: list) -> bool:
-    w = v[-60:]
-    if len(w) < 30:
-        return False
-    zeros = sum(1 for x in w if x <= 0) / len(w)
-    return zeros <= 0.2 and max(w) > min(w)
-
-
-class Ind:
-    def __init__(self, s: Series):
-        self.ema21 = ema(s.c, 21)
-        self.ema50 = ema(s.c, 50)
-        self.ema200 = ema(s.c, 200)
-        self.atr = wilder_atr(s.h, s.l, s.c, 14)
-        self.adx = adx_series(s.h, s.l, s.c, 14)
-        self.rsi = rsi_series(s.c, 14)
-        self.vol_ok = volume_reliable(s.v)
-        self.vwap = vwap_series(s) if self.vol_ok else [None] * s.n
-
-
-# ============================================================================
-# STRUCTURE: swings, events, zones
-# ============================================================================
-@dataclass
-class Swing:
-    idx: int
-    kind: str
-    price: float
-    conf: int
-
-
-@dataclass
-class Ev:
-    idx: int
-    dir: int
-    kind: str
-    level: float
-
-
-@dataclass
-class Zone:
-    kind: str
-    dir: int
-    lo: float
-    hi: float
-    idx: int
-    tf: str
-    mid_idx: int = -1
-
-    def ident(self) -> tuple:
-        return (self.kind, self.tf, self.idx, self.mid_idx)
-
-
-@dataclass
-class Level:
-    price: float
-    kind: str
-    ts: int
-    ext: bool
-    prio: int
-    src: Any = None
-
-
-def find_swings(s: Series, n: int) -> list:
-    out = []
-    h, l = s.h, s.l
-    for i in range(n, s.n - n):
-        hi, lo = h[i], l[i]
-        if all(hi > h[k] for k in range(i - n, i)) and all(hi > h[k] for k in range(i + 1, i + n + 1)):
-            out.append(Swing(i, "H", hi, i + n))
-        if all(lo < l[k] for k in range(i - n, i)) and all(lo < l[k] for k in range(i + 1, i + n + 1)):
-            out.append(Swing(i, "L", lo, i + n))
-    return out
-
-
-def structure_events(s: Series, sw: list) -> list:
-    hs = [x for x in sw if x.kind == "H"]
-    ls = [x for x in sw if x.kind == "L"]
-    ev, trend = [], 0
-    hp = lp = 0
-    lh = ll = None
-    bh = bl = False
-    for i in range(s.n):
-        while hp < len(hs) and hs[hp].conf < i:
-            lh, bh = hs[hp], False
-            hp += 1
-        while lp < len(ls) and ls[lp].conf < i:
-            ll, bl = ls[lp], False
-            lp += 1
-        if lh is not None and not bh and s.c[i] > lh.price:
-            ev.append(Ev(i, 1, "CHOCH" if trend == -1 else "BOS", lh.price))
-            trend, bh = 1, True
-        if ll is not None and not bl and s.c[i] < ll.price:
-            ev.append(Ev(i, -1, "CHOCH" if trend == 1 else "BOS", ll.price))
-            trend, bl = -1, True
-    return ev
-
-
-def trend_before(ev: list, idx: int) -> int:
-    t = 0
-    for e in ev:
-        if e.idx >= idx:
-            break
-        t = e.dir
-    return t
-
-
-def bias_from_swings(sw: list) -> int:
-    hs = [x for x in sw if x.kind == "H"]
-    ls = [x for x in sw if x.kind == "L"]
-    if len(hs) < 2 or len(ls) < 2:
-        return 0
-    hh = hs[-1].price > hs[-2].price
-    hl = ls[-1].price > ls[-2].price
-    if hh and hl:
-        return 1
-    if (not hh) and (not hl):
-        return -1
-    return 0
-
-
-def find_zones(s: Series, atr: list, tf: str) -> list:
-    zones = []
-    n = s.n
-    for k in range(2, n):
-        a = atr[k - 1]
-        if a is None:
-            continue
-        if s.l[k] > s.h[k - 2] and s.l[k] - s.h[k - 2] >= 0.12 * a:
-            zones.append(Zone("FVG", 1, s.h[k - 2], s.l[k], k, tf, k - 1))
-        elif s.h[k] < s.l[k - 2] and s.l[k - 2] - s.h[k] >= 0.12 * a:
-            zones.append(Zone("FVG", -1, s.h[k], s.l[k - 2], k, tf, k - 1))
-    for i in range(4, n):
-        a = atr[i - 1]
-        if a is None:
-            continue
-        body = abs(s.c[i] - s.o[i])
-        rng = s.h[i] - s.l[i]
-        if rng <= 0 or body < ZONE_DISP * a or body / rng < 0.5:
-            continue
-        d = 1 if s.c[i] > s.o[i] else -1
-        for k in range(i - 1, max(i - 6, 0), -1):
-            if (s.c[k] - s.o[k]) * d < 0:
-                if (d == 1 and s.c[i] > s.h[k]) or (d == -1 and s.c[i] < s.l[k]):
-                    zones.append(Zone("OB", d, s.l[k], s.h[k], i, tf, k))
-                break
-        base = []
-        for k in range(i - 1, max(i - 4, 0), -1):
-            if abs(s.c[k] - s.o[k]) < 0.5 * a and (s.h[k] - s.l[k]) < 1.0 * a:
-                base.append(k)
-            else:
-                break
-        if len(base) >= 2:
-            lo = min(s.l[k] for k in base)
-            hi = max(s.h[k] for k in base)
-            if hi - lo <= 1.2 * a:
-                zones.append(Zone("DEMAND" if d == 1 else "SUPPLY", d, lo, hi, i, tf, min(base)))
-    return zones
-
-
-def eq_levels(sw: list, tol: float, s: Series, kind: str, low: bool, view: Any) -> list:
-    out = []
-    for a in range(len(sw)):
-        for b in range(a + 1, len(sw)):
-            gap = sw[b].idx - sw[a].idx
-            if gap > EQ_MAX_SEP:
-                break
-            if gap < 3:
-                continue
-            if abs(sw[a].price - sw[b].price) <= tol:
-                price = min(sw[a].price, sw[b].price) if low else max(sw[a].price, sw[b].price)
-                out.append(Level(price, kind, s.close_ts(sw[b].conf), True, 4, (view, sw[b].idx)))
-    return out
-
-
-class View:
-    def __init__(self, ser: Series, d: int, atr: list, n: int):
-        self.s = ser if d == 1 else ser.mirror()
-        self.d = d
-        self.sw = find_swings(self.s, n)
-        self.ev = structure_events(self.s, self.sw)
-        self.zones = find_zones(self.s, atr, ser.tf)
-
-
-# ============================================================================
-# STATS
-# ============================================================================
-def wilson_lower(wins: int, n: int, z: float = 1.64) -> float:
-    if n <= 0:
-        return 0.0
-    p = wins / n
-    den = 1 + z * z / n
-    centre = p + z * z / (2 * n)
-    marg = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n))
-    return (centre - marg) / den
-
-
-def is_final(sig: dict) -> bool:
-    return sig["status"] in ("TP", "SL", "EXPIRED", "INVALIDATED", "VOID")
-
-
-def real_signals(sigs: Any) -> list:
-    return [s for s in sigs if s["status"] != "VOID"]
-
-
-def compute_stats(sigs: list) -> dict:
-    real = real_signals(sigs)
-    done = [s for s in real if is_final(s)]
-    filled = [s for s in done if s.get("filled")]
-    tp = [s for s in filled if s["status"] == "TP"]
-    sl = [s for s in filled if s["status"] == "SL"]
-    tout = [s for s in filled if s["status"] == "EXPIRED"]
-    rs = [float(s["r"]) for s in filled if s.get("r") is not None]
-    gw = sum(r for r in rs if r > 0)
-    gl = -sum(r for r in rs if r < 0)
-    net = sum(rs)
-    decided = len(tp) + len(sl)
-    pf: Any
-    if gl > 0:
-        pf = gw / gl
-    else:
-        pf = None if gw == 0 else float("inf")
-    return {
-        "total": len(real), "open": len(real) - len(done), "resolved": len(done),
-        "filled": len(filled), "tp": len(tp), "sl": len(sl), "time_exits": len(tout),
-        "expired_unfilled": sum(1 for s in done if s["status"] == "EXPIRED" and not s.get("filled")),
-        "invalidated": sum(1 for s in done if s["status"] == "INVALIDATED"),
-        "net_r": net, "avg_r": (net / len(filled)) if filled else None,
-        "win_rate": (len(tp) / decided) if decided else None, "pf": pf,
-        "fill_rate": (len(filled) / len(done)) if done else None,
-        "expiry_rate": (sum(1 for s in done if s["status"] == "EXPIRED") / len(done)) if done else None,
-    }
-
-
-def breakdown(sigs: list, key: str) -> dict:
-    out: dict = {}
-    for s in real_signals(sigs):
-        if not (is_final(s) and s.get("filled")):
-            continue
-        b = out.setdefault(str(s.get(key)), {"tp": 0, "sl": 0, "net_r": 0.0, "n": 0})
-        b["n"] += 1
-        b["net_r"] += float(s.get("r") or 0.0)
-        if s["status"] == "TP":
-            b["tp"] += 1
-        elif s["status"] == "SL":
-            b["sl"] += 1
-    return out
-
-
-# ============================================================================
-# EXCHANGE CLIENT
-# ============================================================================
 class ApiError(Exception):
     pass
 
@@ -595,10 +205,24 @@ class HLClient:
         self.s.headers.update({"Content-Type": "application/json",
                                "User-Agent": f"{ENGINE_NAME}/{ENGINE_VERSION}"})
         self._last = 0.0
+        self.deadline: float | None = None      # time.monotonic() value; None = no limit
+
+    def _remaining(self):
+        return None if self.deadline is None else self.deadline - time.monotonic()
+
+    def _check_deadline(self) -> None:
+        r = self._remaining()
+        if r is not None and r <= 0:
+            raise ApiError("run deadline exceeded")
+
+    def _sleep(self, secs: float) -> None:
+        r = self._remaining()
+        time.sleep(max(0.0, secs if r is None else min(secs, r)))
 
     def post(self, payload: dict) -> Any:
         err: Any = None
         for a in range(self.RETRIES):
+            self._check_deadline()
             gap = self.MIN_GAP - (time.monotonic() - self._last)
             if gap > 0:
                 time.sleep(gap)
@@ -607,7 +231,7 @@ class HLClient:
                 r = self.s.post(HL_URL, json=payload, timeout=(5, 20))
             except requests.RequestException as e:
                 err = e
-                time.sleep(min(30.0, 2 ** a + random.random()))
+                self._sleep(min(30.0, 2 ** a + random.random()))
                 continue
             if r.status_code == 429:
                 try:
@@ -615,11 +239,11 @@ class HLClient:
                 except ValueError:
                     delay = min(60.0, 4.0 * 2 ** a)
                 err = ApiError("HTTP 429")
-                time.sleep(min(delay, 60.0))
+                self._sleep(min(delay, 60.0))
                 continue
             if r.status_code >= 500:
                 err = ApiError(f"HTTP {r.status_code}")
-                time.sleep(min(30.0, 2 ** a + random.random()))
+                self._sleep(min(30.0, 2 ** a + random.random()))
                 continue
             if r.status_code >= 400:
                 raise ApiError(f"HTTP {r.status_code}: {r.text[:200]}")
@@ -627,7 +251,7 @@ class HLClient:
                 return r.json()
             except ValueError as e:
                 err = e
-                time.sleep(min(30.0, 2 ** a + random.random()))
+                self._sleep(min(30.0, 2 ** a + random.random()))
         raise ApiError(f"request failed after retries: {err}")
 
     def instrument(self) -> dict:
@@ -676,83 +300,14 @@ class HLClient:
         return bid, ask
 
 
-class DataStore:
-    def __init__(self, state: dict, client: Any, now_ms: int, replay_from: Optional[int]):
-        self.state, self.client, self.now = state, client, now_ms
-        self.replay_from = replay_from
-        self.health: dict = {}
-
-    def refresh(self) -> None:
-        for tf in TFS:
-            h = {"ok": False, "issues": [], "bad": 0, "dups": 0}
-            try:
-                self._refresh_tf(tf, h)
-            except ApiError as e:
-                h["issues"].append(f"fetch failed: {e}")
-            except Exception as e:  # noqa: BLE001
-                h["issues"].append(f"fetch error: {e}")
-            self.health[tf] = h
-            self._assess(tf, h)
-
-    def _refresh_tf(self, tf: str, h: dict) -> None:
-        iv = TF_MS[tf]
-        rows = self.state["candles"].get(tf, [])
-        need_start = self.now - CACHE_LEN[tf] * iv
-        if rows and rows[-1][0] >= need_start:
-            start = rows[-1][0] - OVERLAP * iv
-        else:
-            start = need_start
-        if tf == "5m" and self.replay_from is not None and (not rows or self.replay_from < rows[0][0]):
-            start = min(start, self.replay_from)
-        start = max(start, self.now - 4900 * iv)
-        new, bad = self.client.candles(tf, start, self.now)
-        h["bad"] = bad
-        seen = Counter(r[0] for r in new)
-        h["dups"] = sum(v - 1 for v in seen.values() if v > 1)
-        new = [r for r in new if r[0] + iv <= self.now]
-        merged = {r[0]: r for r in rows}
-        for r in new:
-            merged[r[0]] = r
-        out = [merged[k] for k in sorted(merged)]
-        keep = CACHE_LEN[tf]
-        if tf == "5m" and self.replay_from is not None:
-            keep = max(keep, sum(1 for r in out if r[0] >= self.replay_from))
-        self.state["candles"][tf] = out[-keep:]
-        if not out:
-            raise ApiError(f"{tf}: no closed candles")
-
-    def _assess(self, tf: str, h: dict) -> None:
-        rows = self.state["candles"].get(tf, [])
-        iv = TF_MS[tf]
-        if len(rows) < MIN_ROWS:
-            h["issues"].append(f"insufficient history ({len(rows)})")
-        else:
-            expected = (self.now // iv) * iv - iv
-            t = rows[-1][0] + iv
-            stale = 0
-            while t <= expected:
-                if not market_closed(t):
-                    stale += 1
-                t += iv
-            if stale > STALE_TOL[tf]:
-                h["issues"].append(f"stale: {stale} open-market candles missing at head")
-            w = rows[-GAP_WINDOW[tf]:]
-            have = {r[0] for r in w}
-            miss, t = 0, w[0][0]
-            while t <= w[-1][0]:
-                if t not in have and not market_closed(t):
-                    miss += 1
-                t += iv
-            if miss > GAP_MAX[tf]:
-                h["issues"].append(f"gaps: {miss} missing in last {len(w)}")
-        if h["bad"]:
-            h["issues"].append(f"{h['bad']} invalid candles dropped")
-        h["ok"] = not any(i.startswith(("fetch", "insufficient", "stale", "gaps")) for i in h["issues"])
+def safe_truncate(text: str, limit: int = 4000) -> str:
+    """PATCH hygiene: cut at a line break so no HTML tag is split (a split tag = permanent HTTP 400 retry loop)."""
+    if len(text) <= limit:
+        return text
+    cut = text.rfind("\n", 0, limit - 2)
+    return text[:cut if cut > 0 else limit - 2] + "\n…"
 
 
-# ============================================================================
-# TELEGRAM
-# ============================================================================
 class Telegram:
     def __init__(self) -> None:
         self.token = os.environ.get("TG_BOT_TOKEN", "").strip()
@@ -764,7 +319,7 @@ class Telegram:
             log.warning("telegram disabled: missing TG_BOT_TOKEN/TG_CHAT_ID")
             return False
         url = f"https://api.telegram.org/bot{self.token}/sendMessage"
-        body = {"chat_id": self.chat, "text": text[:4000], "parse_mode": "HTML",
+        body = {"chat_id": self.chat, "text": safe_truncate(text), "parse_mode": "HTML",
                 "disable_web_page_preview": True}
         for a in range(4):
             try:
@@ -790,1192 +345,1950 @@ class Telegram:
         return False
 
 
-# ============================================================================
-# STATE
-# ============================================================================
-def new_state(now: int) -> dict:
-    return {
-        "schema": SCHEMA_VERSION, "engine": ENGINE_NAME, "version": ENGINE_VERSION,
-        "created_ts": now, "updated_ts": now, "run_count": 0,
-        "meta": None, "candles": {tf: [] for tf in TFS}, "signals": {}, "used_events": {},
-        "learning": {"adjustments": {}, "log": [], "last_n": 0},
-        "breakers": {p: {"paused_until": 0, "since_ts": 0, "reason": ""} for p in PROFILES},
-        "alerts": {}, "summary": {"last_date": ""}, "machines": {}, "counters": {"seq": 0},
-        "last_run": {},
-    }
+# =============================================================================
+# SMALL HELPERS
+# =============================================================================
+esc = html.escape
 
 
-def _fill_defaults(dst: dict, src: dict) -> None:
-    for k, v in src.items():
-        if k not in dst:
-            dst[k] = json.loads(json.dumps(v))
-        elif isinstance(v, dict) and isinstance(dst[k], dict):
-            _fill_defaults(dst[k], v)
+def fmt_utc(ms: int) -> str:
+    return utc_dt(ms).strftime("%Y-%m-%d %H:%M")
 
 
-def _migrate_v0(st: dict) -> None:
-    _fill_defaults(st, new_state(int(st.get("created_ts", time.time() * 1000))))
+def fmt_pht(ms: int) -> str:
+    return utc_dt(ms).astimezone(PHT).strftime("%Y-%m-%d %H:%M")
 
 
-MIGRATIONS = {0: _migrate_v0}
+def fmt_px(x) -> str:
+    return "n/a" if x is None else f"{x:.{PRICE_DEC}f}"
 
 
-def migrate(st: dict) -> dict:
-    v = int(st.get("schema", 0))
-    if v > SCHEMA_VERSION:
-        raise RuntimeError(f"state schema {v} is newer than engine schema {SCHEMA_VERSION}")
-    while v < SCHEMA_VERSION:
-        MIGRATIONS[v](st)
-        v += 1
-        st["schema"] = v
-    _fill_defaults(st, new_state(int(st.get("created_ts", 0))))
-    for p in PROFILES:
-        st["breakers"].setdefault(p, {"paused_until": 0, "since_ts": 0, "reason": ""})
-    st["version"] = ENGINE_VERSION
-    return st
+def week_floor(ms: int) -> int:
+    """Monday 00:00 UTC at or before ms (epoch day 0 is a Thursday)."""
+    off = 4 * DAY_MS
+    return ((ms - off) // WEEK_MS) * WEEK_MS + off
 
 
-# ============================================================================
-# ANALYZER
-# ============================================================================
-def price_decimals(px: float, meta: Optional[dict]) -> int:
-    digits = len(str(int(abs(px)))) if abs(px) >= 1 else 1
-    cap = meta["price_dec_max"] if meta else 2
-    return max(0, min(cap, 5 - digits))
+def lt(a, b) -> bool:
+    return a is not None and b is not None and a < b
 
 
-class Analyzer:
-    def __init__(self, series: dict, now_ms: int, spread: float, dec: int, adj_fn: Any):
-        self.S = series
-        self.I = {tf: Ind(s) for tf, s in series.items()}
-        self.now, self.spread, self.dec, self.adj_fn = now_ms, spread, dec, adj_fn
-        self._views: dict = {}
+def validate_config() -> None:
+    for p in (SMC.ott, OTT_SIG.ott):
+        if p.src != "close":
+            raise ValueError("only OTT src=close is supported")
+        if p.ma_type not in ("VAR", "WWMA"):
+            raise ValueError(f"OTT ma_type {p.ma_type!r} not supported (VAR, WWMA only)")
+    if OTT_SIG.price_cross_signals or OTT_SIG.color_change_signals:
+        raise ValueError("price-cross / color-change OTT signals are not defined in Appendix A; keep them False")
+    if SMC.htf_tf != ENG.htf_timeframe:      # PATCH hygiene: SMC.htf_tf was dead config; now it must agree with the engine
+        raise ValueError(f"SMC.htf_tf ({SMC.htf_tf}) must equal ENG.htf_timeframe ({ENG.htf_timeframe})")
+    if SMC.msb_guard not in ("dead", "lagged"):
+        raise ValueError("msb_guard must be 'dead' or 'lagged'")
+    for tf in ENG.timeframes + (ENG.htf_timeframe, ENG.tracking_timeframe):
+        if tf not in TF_MS:
+            raise ValueError(f"unknown timeframe {tf}")
 
-    def view(self, tf: str, d: int, n: int) -> View:
-        key = (tf, d, n)
-        if key not in self._views:
-            self._views[key] = View(self.S[tf], d, self.I[tf].atr, n)
-        return self._views[key]
 
-    # ---------------------------------------------------------------- regime
-    def regime(self, prof: Profile) -> str:
-        s, ind = self.S[prof.mtf], self.I[prof.mtf]
-        mv = self.view(prof.mtf, 1, prof.n_mtf)
-        i = s.n - 1
-        adx, at = ind.adx[i], ind.atr[i]
-        if adx is None or at is None or at <= 0:
-            return "RANGE"
-        hist = [x for x in ind.atr[max(0, i - 50):i] if x is not None]
-        ratio = at / (sum(hist) / len(hist)) if hist else 1.0
-        rng20 = (max(s.h[-20:]) - min(s.l[-20:])) / at
-        e21, e50 = ind.ema21[i], ind.ema50[i]
-        if mv.ev and mv.ev[-1].kind == "CHOCH" and i - mv.ev[-1].idx <= 8:
-            return "REVERSAL"
-        if ratio >= 1.5:
-            return "VOL_EXPANSION"
-        if e21 is not None and e50 is not None and adx >= 22:
-            if e21 > e50 and s.c[i] > e50:
-                return "TREND_BULL"
-            if e21 < e50 and s.c[i] < e50:
-                return "TREND_BEAR"
-        if rng20 <= 2.5 and adx < 18:
-            return "CONSOLIDATION"
-        if ratio <= 0.7:
-            return "VOL_CONTRACTION"
-        return "RANGE"
+# =============================================================================
+# PINE PRIMITIVES
+# =============================================================================
+def pine_range(a, b):
+    """Pine `for i = a to b`: inclusive, counts DOWN when a > b. na bound -> no iterations (DECISION)."""
+    if a is None or b is None:
+        return range(0)
+    a, b = int(a), int(b)
+    return range(a, b + 1) if a <= b else range(a, b - 1, -1)
 
-    # ---------------------------------------------------------------- levels
-    def _daily_levels(self, L: View, d: int, a_last: float) -> tuple:
-        lows, highs = [], []
-        ref = L.s.close_ts(L.s.n - 1)
-        today0 = ((ref - 1) // DAY) * DAY
-        h1 = self.view("1h", d, 3).s
-        idx = [i for i in range(h1.n) if today0 - DAY <= h1.t[i] < today0]
-        if len(idx) >= 20:
-            lows.append(Level(min(h1.l[i] for i in idx), "PDL", today0, True, 5))
-            highs.append(Level(max(h1.h[i] for i in idx), "PDH", today0, True, 5))
-        need = int(0.8 * (7 * HOUR / L.s.iv))
-        for D in (today0, today0 - DAY):
-            if ref < D + 7 * HOUR:
-                continue
-            idx = [i for i in range(L.s.n) if D <= L.s.t[i] < D + 7 * HOUR]
-            if len(idx) >= need:
-                lows.append(Level(min(L.s.l[i] for i in idx), "ASIAN_L", D + 7 * HOUR, True, 4))
-                highs.append(Level(max(L.s.h[i] for i in idx), "ASIAN_H", D + 7 * HOUR, True, 4))
-        return lows, highs
 
-    def _levels(self, prof: Profile, d: int, L: View, M: View, H: View, a_last: float) -> tuple:
-        lows, highs = [], []
-        n = L.s.n
-        tol = 0.12 * a_last
-        lsw = [x for x in L.sw if x.idx >= n - 400]
-        for x in lsw:
-            if x.kind == "L":
-                lows.append(Level(x.price, "SSL_INT", L.s.close_ts(x.conf), False, 1, (L, x.idx)))
-        lsl = [x for x in lsw if x.kind == "L" and x.idx >= n - 120]
-        lsh = [x for x in lsw if x.kind == "H" and x.idx >= n - 120]
-        lows += eq_levels(lsl, tol, L.s, "EQL", True, L)
-        highs += eq_levels(lsh, tol, L.s, "EQH", False, L)
-        hs = [x for x in lsw if x.kind == "H" and x.idx >= n - 300]
-        if hs:
-            top = max(hs, key=lambda x: x.price)
-            highs.append(Level(top.price, "LTF_RANGE_H", L.s.close_ts(top.conf), True, 2, (L, top.idx)))
-        for view, kl, kh, pr in ((M, "SSL_MTF", "MTF_H", 3), (H, "SSL_HTF", "HTF_H", 4)):
-            lim = view.s.n - 100
-            for x in view.sw:
-                if x.idx < lim:
-                    continue
-                lv = Level(x.price, kl if x.kind == "L" else kh, view.s.close_ts(x.conf), True, pr, (view, x.idx))
-                (lows if x.kind == "L" else highs).append(lv)
-        dl, dh = self._daily_levels(L, d, a_last)
-        return lows + dl, highs + dh
+def scan_last(a, b, pred):
+    """Visit pine_range(a, b) in order; the LAST visited i with pred(i) wins."""
+    last = None
+    for i in pine_range(a, b):
+        if pred(i):
+            last = i
+    return last
 
-    @staticmethod
-    def _intact_low_before(lv: Level, L: View, j: int) -> bool:
-        X, idx = lv.src
-        for k in range(idx + 1, X.s.n):
-            if X.s.close_ts(k) > L.s.t[j]:
-                break
-            if X.s.l[k] < lv.price:
-                return False
-        return True
 
-    @staticmethod
-    def _intact_high(lv: Level, L: View) -> bool:
-        if lv.src is not None:
-            X, idx = lv.src
-            if idx + 1 < X.s.n and max(X.s.h[idx + 1:]) >= lv.price:
-                return False
-        k0 = bisect.bisect_left(L.s.t, lv.ts)
-        if k0 < L.s.n and max(L.s.h[k0:]) >= lv.price:
-            return False
-        return True
+class Ott:
+    """Port of f_ott. update(s) -> (mavg, line = ott[2], line_prev = ott[3]). na is None."""
 
-    # ---------------------------------------------------------------- chain stages
-    def _sweeps(self, L: View, atr: list, lows: list, lo_idx: int) -> dict:
-        s, n = L.s, L.s.n
-        best: dict = {}
-        for lv in lows:
-            start = bisect.bisect_left(s.t, lv.ts)
-            j = -1
-            for i in range(max(start, 1), n):
-                if s.l[i] < lv.price:
-                    j = i
-                    break
-            if j < lo_idx or j > n - 2:
-                continue
-            a = atr[j - 1]
-            if a is None or not (s.c[j] > lv.price):
-                continue
-            depth = lv.price - s.l[j]
-            if depth < SWEEP_MIN_DEPTH * a or depth > SWEEP_MAX_DEPTH * a:
-                continue
-            if lv.src is not None and lv.src[0] is not L and not self._intact_low_before(lv, L, j):
-                continue
-            cur = best.get(j)
-            if cur is None or lv.prio > cur[0].prio or (lv.prio == cur[0].prio and depth > cur[1]):
-                best[j] = (lv, depth)
-        return best
+    def __init__(self, p: OttParams) -> None:
+        if p.src != "close":
+            raise ValueError("only src=close supported")
+        if p.ma_type not in ("VAR", "WWMA"):
+            raise ValueError(f"ma_type {p.ma_type} not supported")
+        self.p = p
+        self.valpha = 2.0 / (p.length + 1)
+        self.wwalpha = 1.0 / p.length
+        self.src: list = []
+        self.vud: list = []
+        self.vdd: list = []
+        self.mavg: list = []
+        self.ott: list = []     # raw ott per bar (un-shifted)
+        self._var = 0.0         # nz(maVAR[1])
+        self._ww = 0.0          # nz(maWWMA[1])
+        self._ls = None
+        self._ss = None
+        self._dir = None
 
-    def _mss(self, prof: Profile, L: View, atr: list, j: int, setup: str, mult: float) -> Optional[dict]:
-        s, n = L.s, L.s.n
-        his = [x for x in L.sw if x.kind == "H" and x.idx < j and j - x.idx <= STRUCT_MAX_AGE]
-        if not his:
-            return None
-        need = prof.disp_mult * mult * (1.2 if setup == "REVERSAL" else 1.0)
-        for m in range(j + 1, min(n, j + 1 + prof.max_mss_delay)):
-            if s.c[m] < s.l[j]:
-                return None
-            cand = [x for x in his if x.conf < m]
-            if not cand:
-                continue
-            lvl = cand[-1].price
-            if s.c[m] > lvl:
-                a = atr[m - 1]
-                if a is None:
-                    return None
-                body, rng = s.c[m] - s.o[m], s.h[m] - s.l[m]
-                if rng <= 0 or body < need * a or body / rng < 0.50 or s.c[m] - lvl < 0.05 * a:
-                    return None
-                kind = "CHOCH" if trend_before(L.ev, j) == -1 else "MSS"
-                return {"idx": m, "level": lvl, "kind": kind, "disp": body / (need * a)}
+    def update(self, s: float):
+        prev = self.src[-1] if self.src else None
+        vud1 = s - prev if (prev is not None and s > prev) else 0.0
+        vdd1 = prev - s if (prev is not None and s < prev) else 0.0
+        self.src.append(s)
+        self.vud.append(vud1)
+        self.vdd.append(vdd1)
+        if len(self.vud) >= 9:                      # math.sum(x, 9) is na before 9 bars -> nz() -> 0
+            v_ud, v_dd = sum(self.vud[-9:]), sum(self.vdd[-9:])
+            den = v_ud + v_dd
+            cmo = (v_ud - v_dd) / den if den != 0 else 0.0   # x/0 -> na -> nz -> 0
+        else:
+            cmo = 0.0
+        a = self.valpha * abs(cmo)
+        ma_var = a * s + (1 - a) * self._var
+        ma_ww = self.wwalpha * s + (1 - self.wwalpha) * self._ww
+        self._var, self._ww = ma_var, ma_ww
+        mavg = ma_var if self.p.ma_type == "VAR" else ma_ww
+
+        fark = mavg * self.p.percent * 0.01
+        long_stop = mavg - fark
+        ls_prev = self._ls if self._ls is not None else long_stop
+        if mavg > ls_prev:
+            long_stop = max(long_stop, ls_prev)
+        short_stop = mavg + fark
+        ss_prev = self._ss if self._ss is not None else short_stop
+        if mavg < ss_prev:
+            short_stop = min(short_stop, ss_prev)
+        d = self._dir if self._dir is not None else 1
+        if d == -1 and mavg > ss_prev:
+            d = 1
+        elif d == 1 and mavg < ls_prev:
+            d = -1
+        mt = long_stop if d == 1 else short_stop
+        pct = self.p.percent
+        ott = mt * (200 + pct) / 200 if mavg > mt else mt * (200 - pct) / 200
+        self._ls, self._ss, self._dir = long_stop, short_stop, d
+        self.mavg.append(mavg)
+        self.ott.append(ott)
+        t = len(self.ott) - 1
+        line = self.ott[t - 2] if t >= 2 else None
+        line_prev = self.ott[t - 3] if t >= 3 else None
+        return mavg, line, line_prev
+
+
+def build_htf(ltf_ts: list, h4_rows: list, p: OttParams, h4_ms: int):
+    """request.security(..., [m[1], o[1]], lookahead_on) with o = ott[2].
+    An LTF bar inside 4h bar k sees closed bar j = k-1: (mavg[j], ott_raw[j-2]). h4_rows = CLOSED bars only."""
+    ott = Ott(p)
+    for r in h4_rows:
+        ott.update(r[4])
+    h4_t = [r[0] for r in h4_rows]
+    out_ma, out_line = [], []
+    for ts in ltf_ts:
+        p_idx = bisect.bisect_right(h4_t, ts) - 1           # last 4h bar opened at or before ts
+        if p_idx >= 0 and h4_t[p_idx] + h4_ms > ts:
+            j = p_idx - 1                                   # ts is inside bar p_idx (= k): use k-1
+        else:
+            j = p_idx                                       # bar k is still forming / absent: last closed bar
+        out_ma.append(ott.mavg[j] if j >= 0 else None)
+        out_line.append(ott.ott[j - 2] if j >= 2 else None)
+    return out_ma, out_line
+
+
+def run_ott_signals(rows: list, tf: str, tf_ms: int, cfg: OttSignalConfig, trace: bool = False):
+    """Standalone OTT: crossover/crossunder(MAvg, OTT[2])."""
+    ott = Ott(cfg.ott)
+    sigs, tr = [], []
+    for t, r in enumerate(rows):
+        m, line, line_prev = ott.update(r[4])
+        mp = ott.mavg[t - 1] if t >= 1 else None
+        up = dn = False
+        if cfg.support_cross_signals and None not in (m, line, mp, line_prev):
+            up = m > line and mp <= line_prev           # ta.crossover
+            dn = m < line and mp >= line_prev           # ta.crossunder
+        if up or dn:
+            sigs.append({"type": "OTT", "tf": tf, "bar_index": t, "bar_ms": r[0], "close_ms": r[0] + tf_ms,
+                         "dir": 1 if up else -1, "price": r[4], "mavg": m, "ott": line, "zone_id": None})
+        if trace:
+            tr.append((m, line, 1 if up else (-1 if dn else 0)))
+    return sigs, tr
+
+
+# =============================================================================
+# SMC ENGINE (market structure + zones)
+# =============================================================================
+class Zone:
+    __slots__ = ("d", "is_bb", "lbl", "fvg", "conf", "touches", "inside", "fired",
+                 "top", "bot", "ote_top", "ote_bot", "created_ms", "bar_index")
+
+    def __init__(self, d, is_bb, lbl, fvg, top, bot, created_ms, bar_index, ote_depth):
+        h = top - bot
+        self.d, self.is_bb, self.lbl, self.fvg = d, is_bb, lbl, fvg
+        self.conf, self.touches, self.inside, self.fired = False, 0, False, False
+        self.top, self.bot = top, bot
+        self.ote_top = bot + h * (1 - ote_depth) if d == 1 else top
+        self.ote_bot = bot if d == 1 else top - h * (1 - ote_depth)
+        self.created_ms, self.bar_index = created_ms, bar_index
+
+    @property
+    def zone_id(self) -> str:
+        return f"{self.created_ms}:{self.lbl}"
+
+
+class SmcEngine:
+    def __init__(self, cfg: SmcConfig, tf: str, tf_ms: int, trace: bool = False) -> None:
+        self.cfg, self.tf, self.tf_ms, self.want_trace = cfg, tf, tf_ms, trace
+        self.ott = Ott(cfg.ott)
+        self.T: list = []
+        self.O: list = []
+        self.H: list = []
+        self.L: list = []
+        self.C: list = []
+        self.to_up: list = []
+        self.to_dn: list = []
+        self.trend = 1
+        self.trend_prev = None
+        self.bs_up = self.bs_dn = self.bs_lowm = self.bs_highm = None
+        self.hp: list = [None] * 5      # array.new<float>(5) starts with 5 na entries
+        self.hi: list = [None] * 5
+        self.lp: list = [None] * 5
+        self.li: list = [None] * 5
+        self.market = 1
+        self.market_prev = None
+        self.flip_prev = False
+        self.last_l0 = self.last_h0 = None
+        self.l0i_hist: list = []
+        self.h0i_hist: list = []
+        self.bu_ob = self.be_ob = self.be_bb = self.bu_bb = 0     # var int = bar_index on bar 0
+        self.tr: list = []
+        self.atr = None
+        self.zones: list = []
+        self.signals: list = []
+        self.funnel: Counter = Counter()
+        self.trace: list = []
+
+    # ---- helpers -----------------------------------------------------------
+    def _scan(self, a, b, t, bearish):
+        """for i = a to b: if candle[i] matches -> idx := i  (last visited match wins, so search backwards)."""
+        O, C = self.O, self.C
+        for i in reversed(pine_range(a, b)):
+            if 0 <= i <= t:
+                if (O[i] > C[i]) if bearish else (O[i] < C[i]):
+                    return i
         return None
 
-    def _poi(self, L: View, M: View, atr: list, j: int) -> Optional[dict]:
-        s = L.s
-        a = atr[j - 1]
-        tol = POI_TAP_TOL * a
-        best, best_rank = None, -1
-        for view, is_mtf in ((L, False), (M, True)):
-            vs = view.s
-            for z in view.zones:
-                if z.dir != 1 or z.kind not in ("OB", "FVG", "DEMAND"):
-                    continue
-                zts = vs.close_ts(z.idx)
-                if zts > s.t[j]:
-                    continue
-                if not (s.l[j] <= z.hi + tol and s.h[j] >= z.lo - tol):
-                    continue
-                mitig, touched = False, False
-                for k in range(z.idx + 1, vs.n):
-                    if vs.close_ts(k) > s.t[j]:
-                        break
-                    if vs.c[k] < z.lo:
-                        mitig = True
-                        break
-                    if vs.l[k] <= z.hi:
-                        touched = True
-                if mitig:
-                    continue
-                rank = (2 if is_mtf else 0) + (2 if not touched else 0) + (1 if z.kind != "DEMAND" else 0)
-                if rank > best_rank:
-                    best_rank = rank
-                    best = {"zone": z, "ts": zts, "mtf": is_mtf, "fresh": not touched,
-                            "label": f"{z.kind}_{'MTF' if is_mtf else 'LTF'}"}
-        return best
-
-    def _retest_zones(self, L: View, j: int, m: int) -> list:
-        s, n = L.s, L.s.n
-        out = []
-        for z in L.zones:
-            if z.dir == 1 and z.kind == "FVG":
-                if j + 1 <= z.mid_idx <= m and z.idx >= j + 2:
-                    out.append((z, "FVG", z.idx))
-            elif z.dir == 1 and z.kind == "OB":
-                if j + 1 <= z.mid_idx <= m - 1 and z.mid_idx < z.idx <= m:
-                    out.append((z, "OB", m))
-            elif z.dir == -1 and z.kind in ("OB", "FVG") and j - 60 <= z.idx < j:
-                b = None
-                for k in range(z.idx + 1, n):
-                    if s.c[k] > z.hi:
-                        b = k
-                        break
-                if b is not None and b > j:
-                    kind = "BREAKER" if z.kind == "OB" else "IFVG"
-                    out.append((Zone(kind, 1, z.lo, z.hi, b, z.tf, z.mid_idx), kind, b))
-        return out
-
-    # ---------------------------------------------------------------- scan
-    def scan(self, prof: Profile, d: int, bias: int, regime: str, diag: Counter) -> list:
-        L = self.view(prof.ltf, d, prof.n_ltf)
-        M = self.view(prof.mtf, d, prof.n_mtf)
-        H = self.view(prof.htf, d, prof.n_htf)
-        atr = self.I[prof.ltf].atr
-        s, n = L.s, L.s.n
-        if n < 60 or atr[n - 1] is None or self.I[prof.mtf].atr[-1] is None:
-            diag["no_data"] += 1
-            return []
-        setup = "CONTINUATION" if bias == d else "REVERSAL"
-        mult = 1.15 if regime in CHOPPY else 1.0
-        lows, highs = self._levels(prof, d, L, M, H, atr[n - 1])
-        lo_idx = max(20, n - prof.lookback)
-        sweeps = self._sweeps(L, atr, lows, lo_idx)
-        diag["sweeps"] += len(sweeps)
-        cands = []
-        for j in sorted(sweeps):
-            lv, depth = sweeps[j]
-            if setup == "REVERSAL" and not lv.ext:
-                diag["reversal_internal_sweep"] += 1
+    def _fvg(self, t, d, lookback):
+        H, L = self.H, self.L
+        for i in range(0, lookback + 1):
+            a, b = t - i, t - i - 2
+            if a < 0 or b < 0:
                 continue
-            mss = self._mss(prof, L, atr, j, setup, mult)
-            if mss is None:
-                diag["no_mss"] += 1
-                continue
-            diag["mss"] += 1
-            poi = self._poi(L, M, atr, j)
-            if poi is None:
-                if lv.prio < 3:
-                    diag["no_poi"] += 1
-                    continue
-                diag["poi_none_ok"] += 1
-                poi = {"zone": None, "ts": 0, "mtf": False, "fresh": False, "label": "NONE"}
-            else:
-                diag["poi"] += 1
-            for z, zkind, zform in self._retest_zones(L, j, mss["idx"]):
-                if poi["zone"] is not None and z.ident() == poi["zone"].ident():
-                    continue
-                res = self._build(prof, d, bias, regime, setup, L, M, highs, lows, atr, j, lv, depth, mss, poi, z, zkind, zform)
-                if isinstance(res, str):
-                    diag[res] += 1
-                    continue
-                diag["candidates"] += 1
-                cands.append(res)
-        return cands
+            if (d == 1 and L[a] > H[b]) or (d == -1 and H[a] < L[b]):
+                return True
+        return False
 
-    # ---------------------------------------------------------------- build
-    def _build(self, prof, d, bias, regime, setup, L, M, highs, lows, atr, j, lv, depth, mss, poi, z, zkind, zform):
-        s, n = L.s, L.s.n
-        last, m = n - 1, mss["idx"]
-        a = atr[last]
-        aM = self.I[prof.mtf].atr[-1]
-        if a is None or aM is None or a <= 0:
-            return "no_atr"
-        if last - m > prof.max_setup_age:
-            return "late_setup"
-        base = max(m, zform)
-        if last <= base:
-            return "no_retest_candle"
-        for k in range(base + 1, n):
-            if s.l[k] <= z.hi:
-                return "zone_touched"
-        r_idx = None
-        for k in range(base + 1, n):
-            ak = atr[k - 1]
-            if ak is not None and s.l[k] - z.hi <= prof.max_entry_dist * ak:
-                r_idx = k
-                break
-        if r_idx is None:
-            return "retest_not_near"
-        dist = (s.c[last] - z.hi) / a
-        if dist > prof.max_entry_dist:
-            return "entry_too_far"
-        leg_low = min(s.l[j:m + 1])
-        leg_high = max(s.h[m:n])
-        rng = leg_high - leg_low
-        if rng < 1.0 * a:
-            return "small_leg"
-        zlo = max(z.lo, z.hi - prof.zone_max * a)
-        if (zlo + z.hi) / 2 > leg_low + 0.6 * rng:
-            return "not_discount"
-        ote = z.hi >= leg_high - 0.79 * rng and zlo <= leg_high - 0.62 * rng
-        # MTF confirmation
-        mev = M.ev[-1] if M.ev else None
-        bias_m = bias_from_swings(M.sw)
-        mtf_dir = mev.dir if mev else 0
-        mh = [x for x in M.sw if x.kind == "H"]
-        ml = [x for x in M.sw if x.kind == "L"]
-        pos = None
-        if mh and ml and mh[-1].price > ml[-1].price:
-            pos = (z.hi - ml[-1].price) / (mh[-1].price - ml[-1].price)
-        if setup == "REVERSAL":
-            ok_mtf = mtf_dir == 1
+    def _confluence(self):
+        zs = self.zones
+        if len(zs) > 1:
+            n = zs[-1]
+            for z in zs[:-1]:
+                if z.d == n.d and z.is_bb != n.is_bb and z.bot <= n.top and z.top >= n.bot:
+                    z.conf = True
+                    n.conf = True
+
+    def _add_zone(self, t, ts, d, is_bb, lbl, idx):
+        since = t - idx
+        fvg = self._fvg(t, d, since + 3)
+        z = Zone(d, is_bb, lbl, fvg, self.H[idx], self.L[idx], ts, t, self.cfg.ote_depth)
+        self.zones.append(z)
+        self.funnel["zone_created"] += 1
+        if self.cfg.use_confluence:
+            self._confluence()
+        while len(self.zones) > self.cfg.max_zones:
+            self.zones.pop(0)
+            self.funnel["zone_cap_dropped"] += 1
+
+    # ---- one closed bar ------------------------------------------------------
+    def step(self, ts, o, h, l, c, htf_ma, htf_ott):
+        cfg = self.cfg
+        Zl = cfg.zigzag_len
+        O, H, L, C = self.O, self.H, self.L, self.C
+        t = len(self.T)
+        self.T.append(ts)
+        O.append(o)
+        H.append(h)
+        L.append(l)
+        C.append(c)
+
+        # OTT / HTF filter
+        mavg, line, _ = self.ott.update(c)
+        ott_bull = mavg is not None and line is not None and mavg > line
+        ott_bear = mavg is not None and line is not None and mavg < line
+        if cfg.use_htf:
+            have = htf_ma is not None and htf_ott is not None
+            htf_bull = have and htf_ma > htf_ott
+            htf_bear = have and htf_ma < htf_ott
         else:
-            ok_mtf = bias_m == 1 or mtf_dir == 1
-        if not ok_mtf or (pos is not None and pos > MTF_MAX_POS):
-            return "mtf_reject"
-        # entry: limit a little above the zone edge (closer to market), never above last close
-        ref = max(z.hi, min(z.hi + ENTRY_NEAR_ATR[prof.name] * a, s.c[last]))
-        dist = max(0.0, (s.c[last] - ref) / a)
-        # structural SL, widened past liquidity pools / round numbers so a stop-run does not take it
-        sl = self._safe_sl(prof, min(leg_low, zlo), lows, a)
-        risk_v = ref - sl
-        if not (prof.min_risk * a <= risk_v <= prof.max_risk * a):
-            return "risk_bounds"
-        # TP: nearest meaningful, intact, opposing liquidity above the displacement high
-        tp_lv = None
-        for lvh in sorted(highs, key=lambda x: x.price):
-            if lvh.price <= leg_high + prof.tp_buffer * a or lvh.price <= ref:
-                continue
-            if self._intact_high(lvh, L):
-                tp_lv = lvh
-                break
-        if tp_lv is None:
-            return "no_target"
-        tp = tp_lv.price - prof.tp_buffer * a
-        if tp - ref > prof.tp_cap * aM:
-            return "target_unreachable"
-        # back to original price space, tick rounding
-        dec = self.dec
-        ref_o, sl_o, tp_o = round(d * ref, dec), round(d * sl, dec), round(d * tp, dec)
-        e1, e2 = d * zlo, d * ref
-        lo_o, hi_o = round(min(e1, e2), dec), round(max(e1, e2), dec)
-        risk = d * (ref_o - sl_o)
-        reward = d * (tp_o - ref_o)
-        cost = self.spread + 2 * FEE_PER_SIDE * abs(ref_o)
-        if risk <= 0 or reward <= 0:
-            return "bad_geometry"
-        rr = (reward - cost) / (risk + cost)
-        if rr < MIN_NET_RR:
-            return "rr_below_min"
-        # explicit chronological validation, no reused events
-        ev = {
-            "poi_ts": poi["ts"], "sweep_ts": s.close_ts(j), "mss_ts": s.close_ts(m),
-            "retest_ts": s.close_ts(r_idx), "entry_ts": s.close_ts(last),
-        }
-        if not (ev["poi_ts"] < ev["sweep_ts"] < ev["mss_ts"] < ev["retest_ts"] <= ev["entry_ts"]):
-            return "sequence_order"
-        if j == m or r_idx <= m or (poi["zone"] is not None and poi["zone"].ident() == z.ident()):
-            return "reused_event"
-        sc, bd = self._score(prof, d, bias, regime, setup, L, lv, depth, mss, poi, z, zkind, ote,
-                             bias_m, mtf_dir, pos, rr, m, last, ref_o, atr)
-        sess = session_of(ev["entry_ts"])
-        smc = (f"{lv.kind} sweep → {mss['kind']}+disp → {zkind} retest | POI {poi['label']}"
-               f"{' | OTE' if ote else ''} | {setup}")
-        return {
-            "profile": prof.name, "d": d, "setup": setup, "regime": regime, "session": sess,
-            "sweep": lv.kind, "poi": poi["label"], "zone": zkind, "mss": mss["kind"],
-            "lo": lo_o, "hi": hi_o, "ref": ref_o, "sl": sl_o, "tp": tp_o,
-            "risk": risk, "cost": cost, "rr": rr, "score": sc, "breakdown": bd,
-            "events": ev, "dist": dist, "smc": smc, "ote": ote, "atr_ltf": a, "atr_mtf": aM,
-            "tp_kind": tp_lv.kind,
-        }
+            htf_bull = htf_bear = True
 
-    def _safe_sl(self, prof: Profile, anchor: float, lows: list, a: float) -> float:
-        """Stop in direction-normalised space (long geometry): structure - flush buffer,
-        then pushed beyond any liquidity pool / round number that sits at or just under it."""
-        buf = max(prof.sl_buffer * a, SL_FLUSH_ATR[prof.name] * a, SL_SPREAD_MULT * self.spread)
-        sl = anchor - buf
-        clear = SL_LEVEL_CLEAR * a
-        for _ in range(3):
-            moved = False
-            for lv in lows:
-                if sl - clear < lv.price <= anchor and lv.price - clear < sl:
-                    sl = lv.price - clear
-                    moved = True
-            r = math.floor((sl + 0.4 * a) / ROUND_STEP) * ROUND_STEP
-            if sl - clear < r <= sl + 0.4 * a:
-                sl = r - clear
-                moved = True
-            if not moved:
-                break
-        return sl
+        # --- market structure ---
+        hi_n = max(H[t - Zl + 1:t + 1]) if t + 1 >= Zl else None      # ta.highest(len): na until len bars
+        lo_n = min(L[t - Zl + 1:t + 1]) if t + 1 >= Zl else None
+        to_up = hi_n is not None and h >= hi_n
+        to_dn = lo_n is not None and l <= lo_n
+        trend = self.trend
+        if trend == 1 and to_dn:
+            trend = -1
+        elif trend == -1 and to_up:
+            trend = 1
+        prev_up = self.to_up[-1] if t >= 1 else False                 # msb_to_up[1]
+        prev_dn = self.to_dn[-1] if t >= 1 else False
+        self.to_up.append(to_up)
+        self.to_dn.append(to_dn)
+        self.bs_up = 0 if prev_up else (self.bs_up + 1 if self.bs_up is not None else None)
+        self.bs_dn = 0 if prev_dn else (self.bs_dn + 1 if self.bs_dn is not None else None)
 
-    # ---------------------------------------------------------------- scoring
-    def _score(self, prof, d, bias, regime, setup, L, lv, depth, mss, poi, z, zkind, ote,
-               bias_m, mtf_dir, pos, rr, m, last, ref_o, atr):
-        s = L.s
-        a = atr[last]
-        # --- SMC evidence (max 60)
-        sweep_base = {"SSL_INT": 6, "SSL_MTF": 10, "SSL_HTF": 12, "EQL": 11, "PDL": 12, "ASIAN_L": 11}[lv.kind]
-        sweep_pts = min(14, sweep_base + (1 if 0.1 * a <= depth <= 1.0 * a else 0))
-        mss_pts = 5 if mss["kind"] == "CHOCH" else 4
-        mss_pts += min(5.0, max(0.0, min(mss["disp"], 2.0) - 1.0) * 5.0)
-        has_fvg = any(zz.dir == 1 and zz.kind == "FVG" and zz.mid_idx in (m, m - 1) for zz in L.zones)
-        mss_pts = min(14.0, mss_pts + (4 if has_fvg else 0))
-        poi_pts = 0 if poi["zone"] is None else \
-            {"OB": 6, "FVG": 6, "DEMAND": 5}[poi["zone"].kind] + (2 if poi["mtf"] else 0) + (2 if poi["fresh"] else 0)
-        poi_pts = min(10, poi_pts)
-        zone_pts = {"FVG": 6, "OB": 6, "BREAKER": 6, "IFVG": 5}[zkind] + 2
-        for zz in L.zones:
-            if zz.dir == 1 and zz.kind in ("FVG", "OB") and zz.ident() != z.ident() and zz.idx > m - 6:
-                if zz.hi >= z.lo and zz.lo <= z.hi:
-                    zone_pts += 2
-                    break
-        zone_pts = min(10, zone_pts)
-        ote_pts = 6 if ote else 3
-        mtf_pts = (3 if mtf_dir == 1 else 0) + (2 if bias_m == 1 else 0) + (1 if (pos is not None and pos <= 0.5) else 0)
-        smc = sweep_pts + mss_pts + poi_pts + zone_pts + ote_pts + min(6, mtf_pts)
-        # --- technical confirmation (max 25, normalised to available inputs)
-        mi, li = self.I[prof.mtf], self.I[prof.ltf]
-        ms = self.S[prof.mtf]
-        mc = ms.c[-1]
-        e21, e50, e200 = mi.ema21[-1], mi.ema50[-1], mi.ema200[-1]
-        t_earn, t_avail = 0.0, 0.0
-        t_avail += 8
-        if e21 is not None and e50 is not None:
-            t_earn += (2 if d * (mc - e21) > 0 else 0) + (3 if d * (e21 - e50) > 0 else 0)
-            if e200 is not None:
-                t_earn += 3 if d * (e50 - e200) > 0 else 0
-        if li.vol_ok and li.vwap[last] is not None:
-            t_avail += 5
-            vw = li.vwap[last]
-            t_earn += 5 if d * (vw - ref_o) >= 0 else (2.5 if d * (ref_o - vw) <= 0.5 * a else 0)
-        t_avail += 6
-        r = li.rsi[last]
+        n_lo = self.bs_up if (self.bs_up is not None and self.bs_up > 0) else 1
+        low_val = min(L[t - n_lo + 1:t + 1]) if t + 1 >= n_lo else None
+        m_lo = low_val is not None and low_val == l
+        self.bs_lowm = 0 if m_lo else (self.bs_lowm + 1 if self.bs_lowm is not None else None)
+        low_index = t - self.bs_lowm if self.bs_lowm is not None else None
+
+        n_hi = self.bs_dn if (self.bs_dn is not None and self.bs_dn > 0) else 1
+        high_val = max(H[t - n_hi + 1:t + 1]) if t + 1 >= n_hi else None
+        m_hi = high_val is not None and high_val == h
+        self.bs_highm = 0 if m_hi else (self.bs_highm + 1 if self.bs_highm is not None else None)
+        high_index = t - self.bs_highm if self.bs_highm is not None else None
+
+        # DECISION: ta.change on bar 0 is na and `na != 0` is treated as false
+        if self.trend_prev is not None and trend != self.trend_prev:
+            if trend == 1:
+                self.lp.append(low_val)
+                self.li.append(low_index)
+                if len(self.lp) > 20:
+                    self.lp.pop(0)
+                    self.li.pop(0)
+            if trend == -1:
+                self.hp.append(high_val)
+                self.hi.append(high_index)
+                if len(self.hp) > 20:
+                    self.hp.pop(0)
+                    self.hi.pop(0)
+        self.trend_prev = self.trend = trend
+
+        h0, h0i, h1, h1i = self.hp[-1], self.hi[-1], self.hp[-2], self.hi[-2]
+        l0, l0i, l1, l1i = self.lp[-1], self.li[-1], self.lp[-2], self.li[-2]
+        l0i_z = self.l0i_hist[t - Zl] if t - Zl >= 0 else None        # msb_l0i[zigzag_len]
+        h0i_z = self.h0i_hist[t - Zl] if t - Zl >= 0 else None
+        self.l0i_hist.append(l0i)
+        self.h0i_hist.append(h0i)
+
+        # msb_last_l0/h0 = valuewhen(ta.change(msb_market) != 0, ...) evaluated BEFORE msb_market is reassigned
+        if cfg.msb_guard == "lagged" and self.flip_prev:
+            self.last_l0, self.last_h0 = l0, h0
+        keep = ((self.last_l0 is not None and l0 is not None and self.last_l0 == l0) or
+                (self.last_h0 is not None and h0 is not None and self.last_h0 == h0))
+        mk = self.market
+        if not keep:
+            fib = cfg.fib_factor
+            if (mk == 1 and None not in (l0, l1, h0) and l0 < l1 and l0 < l1 - abs(h0 - l1) * fib):
+                mk = -1
+            elif (mk == -1 and None not in (h0, h1, l0) and h0 > h1 and h0 > h1 + abs(h1 - l0) * fib):
+                mk = 1
+        flip = self.market_prev is not None and mk != self.market_prev
+        self.flip_prev = flip
+        self.market_prev = self.market = mk
+
+        # OB / BB index searches (run on every bar, absolute bar indexes)
+        r = self._scan(h1i, l0i_z, t, True)
         if r is not None:
-            re = r if d == 1 else 100 - r
-            t_earn += 6 if 35 <= re <= 68 else (3 if 28 <= re < 35 or 68 < re <= 75 else 0)
-        t_avail += 4
-        ad = mi.adx[-1]
-        if ad is not None:
-            t_earn += 4 if ad >= 20 else (2 if ad >= 15 else 0)
-        if li.vol_ok:
-            t_avail += 2
-            rv = rel_volume(s.v, m)
-            if rv is not None:
-                t_earn += 2 if rv >= 1.2 else (1 if rv >= 0.9 else 0)
-        tech = 25.0 * t_earn / t_avail if t_avail else 0.0
-        # --- context (max 15)
-        ctx = (6 if setup == "CONTINUATION" else (3 if bias == 0 else 2))
-        sess = session_of(s.close_ts(last))
-        ctx += 4 if sess in ("LONDON", "NEWYORK") else (2 if sess == "ASIAN" else 0)
-        ctx += 3 if rr >= 3 else (2 if rr >= 2.5 else 1)
-        ctx += 2 if (regime == "TREND_BULL" and d == 1) or (regime == "TREND_BEAR" and d == -1) else \
-            (1 if regime in ("VOL_EXPANSION", "REVERSAL") else 0)
-        total = int(round(min(100.0, smc + tech + ctx)))
-        return total, {"smc": round(smc, 1), "tech": round(tech, 1), "ctx": ctx}
+            self.bu_ob = r
+        r = self._scan(l1i, h0i_z, t, False)
+        if r is not None:
+            self.be_ob = r
+        r = self._scan(None if h1i is None else h1i - Zl, l1i, t, True)
+        if r is not None:
+            self.be_bb = r
+        r = self._scan(None if l1i is None else l1i - Zl, h1i, t, False)
+        if r is not None:
+            self.bu_bb = r
 
-
-# ============================================================================
-# MESSAGES
-# ============================================================================
-def fmt_r(x: Optional[float]) -> str:
-    return "n/a" if x is None else f"{x:+.2f}R"
-
-
-def fmt_pct(x: Optional[float]) -> str:
-    return "n/a" if x is None else f"{x * 100:.0f}%"
-
-
-def fmt_pf(x: Any) -> str:
-    if x is None:
-        return "n/a"
-    return "inf" if x == float("inf") else f"{x:.2f}"
-
-
-def stats_line(st: dict) -> str:
-    return (f"{st['total']} sig | {st['tp']}W/{st['sl']}L | WR {fmt_pct(st['win_rate'])} | "
-            f"net {fmt_r(st['net_r'])} | avg {fmt_r(st['avg_r'])} | PF {fmt_pf(st['pf'])}")
-
-
-# ============================================================================
-# ENGINE
-# ============================================================================
-class Engine:
-    def __init__(self, client: Any = None, tg: Any = None, now_ms: Optional[int] = None,
-                 state_path: str = STATE_FILE, candle_path: str = CANDLE_FILE):
-        self.client = client if client is not None else HLClient()
-        self.tg = tg if tg is not None else Telegram()
-        self.now = int(now_ms if now_ms is not None else time.time() * 1000)
-        self.path = state_path
-        self.bak = state_path + ".bak"
-        self.candle_path = candle_path
-        self.candle_bak = candle_path + ".bak"
-        self.state: Optional[dict] = None
-        self.meta: Optional[dict] = None
-        self.spread: float = 0.0
-        self.spread_note = "measured"
-        self.dec = 1
-        self.rel: dict = {}
-        self.book_mid: Optional[float] = None
-        self.boot_notes: list = []
-        self.data: Optional[DataStore] = None
-        self.analyzer: Any = None
-
-    # ------------------------------------------------------------ persistence
-    def load_state(self) -> None:
-        st = None
-        existed = os.path.exists(self.path)
-        for p in (self.path, self.bak):
-            if not os.path.exists(p):
-                continue
-            try:
-                with open(p, "r", encoding="utf-8") as f:
-                    cand = json.load(f)
-            except (OSError, ValueError) as e:
-                self.boot_notes.append(f"state file {p} unreadable: {type(e).__name__}")
-                continue
-            if not isinstance(cand, dict):
-                self.boot_notes.append(f"state file {p} has invalid structure")
-                continue
-            st = cand
-            if p == self.bak:
-                self.boot_notes.append("state recovered from backup file")
-            break
-        if st is None:
-            if existed:
-                keep = f"{self.path}.corrupt.{self.now}"
-                try:
-                    os.replace(self.path, keep)
-                    self.boot_notes.append(f"corrupt state preserved as {keep}; history reset")
-                except OSError:
-                    self.boot_notes.append("corrupt state could not be preserved; history reset")
-            st = new_state(self.now)
-        legacy = st.pop("candles", None)  # candles used to live in state.json
-        self.state = migrate(st)
-        self.state["candles"] = self._load_candles(legacy)
-
-    def _load_candles(self, legacy: Any) -> dict:
-        empty = {tf: [] for tf in TFS}
-        for p in (self.candle_path, self.candle_bak):
-            if not os.path.exists(p):
-                continue
-            try:
-                with open(p, "r", encoding="utf-8") as f:
-                    cand = json.load(f)
-            except (OSError, ValueError) as e:
-                self.boot_notes.append(f"candle cache {p} unreadable: {type(e).__name__}")
-                continue
-            if not isinstance(cand, dict):
-                self.boot_notes.append(f"candle cache {p} has invalid structure")
-                continue
-            if p == self.candle_bak:
-                self.boot_notes.append("candle cache recovered from backup file")
-            return {tf: list(cand.get(tf, [])) for tf in TFS}
-        if isinstance(legacy, dict) and any(legacy.get(tf) for tf in TFS):
-            self.boot_notes.append(f"candles migrated from state file to {self.candle_path}")
-            return {tf: list(legacy.get(tf, [])) for tf in TFS}
-        return empty
-
-    def _atomic_write(self, path: str, bak: str, obj: Any, pretty: bool = False) -> None:
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            if pretty:
-                json.dump(obj, f, indent=2, ensure_ascii=False, allow_nan=False)
-                f.write("\n")
+        # --- zones: create on flip ---
+        if flip:
+            self.funnel["struct_flip_bull" if mk == 1 else "struct_flip_bear"] += 1
+            if mk == 1:
+                if cfg.show_bu_ob:
+                    self._add_zone(t, ts, 1, False, "Bu-OB", self.bu_ob)
+                if cfg.show_bu_bb:
+                    self._add_zone(t, ts, 1, True, "Bu-BB" if lt(l0, l1) else "Bu-MB", self.bu_bb)
             else:
-                json.dump(obj, f, separators=(",", ":"), allow_nan=False)
+                if cfg.show_be_ob:
+                    self._add_zone(t, ts, -1, False, "Be-OB", self.be_ob)
+                if cfg.show_be_bb:
+                    self._add_zone(t, ts, -1, True, "Be-BB" if (h0 is not None and h1 is not None and h0 > h1) else "Be-MB", self.be_bb)
+
+        # --- ATR(14) = RMA(tr, 14) seeded with SMA; tr(true): bar 0 = high-low ---
+        pc = C[t - 1] if t >= 1 else None
+        tr = h - l if pc is None else max(h - l, abs(h - pc), abs(l - pc))
+        self.tr.append(tr)
+        n = len(self.tr)
+        L14 = cfg.atr_len
+        if n < L14:
+            self.atr = None
+        elif n == L14:
+            self.atr = sum(self.tr) / L14
+        else:
+            self.atr = (self.atr * (L14 - 1) + tr) / L14
+        S = cfg.sweep_len
+        sweep_lo = min(L[t - S:t]) if t >= S else None                # ta.lowest(low, S)[1]
+        sweep_hi = max(H[t - S:t]) if t >= S else None
+        eq = (h0 + l0) / 2.0 if (h0 is not None and l0 is not None) else None
+
+        ctx = {"ott_bull": ott_bull, "ott_bear": ott_bear, "htf_bull": htf_bull, "htf_bear": htf_bear,
+               "atr": self.atr, "sweep_lo": sweep_lo, "sweep_hi": sweep_hi, "eq": eq, "h0": h0, "l0": l0}
+        self._process_zones(t, ts, o, h, l, c, ctx)
+
+        if self.want_trace:
+            self.trace.append((mavg, line, htf_ma, htf_ott, trend, mk, h0, h1, l0, l1, flip, len(self.zones)))
+
+    # ---- zone processing, newest to oldest ----------------------------------------
+    def _process_zones(self, t, ts, o, h, l, c, ctx):
+        cfg, F = self.cfg, self.funnel
+        zs = self.zones
+        for i in range(len(zs) - 1, -1, -1):
+            z = zs[i]
+            dead = c < z.bot if z.d == 1 else c > z.top
+            if dead:
+                F["zone_killed"] += 1
+                del zs[i]
+                continue
+            touching = l <= z.top and h >= z.bot
+            if touching and not z.inside:
+                z.touches += 1                                  # retest = entry after being outside
+            z.inside = touching
+            if not touching:
+                z.fired = False                                 # re-arm while outside
+                F["zone_bar_outside"] += 1
+                continue
+            if z.fired:
+                F["skip_already_fired"] += 1
+                continue
+            if z.touches > cfg.max_touches:
+                F["skip_retests_exceeded"] += 1
+                continue
+            F["setup_evaluated"] += 1
+            zb = z.ote_bot if cfg.use_ote else z.bot
+            zt = z.ote_top if cfg.use_ote else z.top
+            req_rej = cfg.bb_req_rejection if z.is_bb else cfg.req_rejection
+            in_sub = l <= zt and h >= zb
+            if z.d == 1:
+                candle = (c > o and c > zb) if req_rej else c > o
+            else:
+                candle = (c < o and c < zt) if req_rej else c < o
+            ltf_ok = ctx["ott_bull"] if z.d == 1 else ctx["ott_bear"]
+            htf_ok = ctx["htf_bull"] if z.d == 1 else ctx["htf_bear"]
+            zh = z.top - z.bot
+            atr = ctx["atr"]
+            fails = []
+            if cfg.req_ltf and not ltf_ok:
+                fails.append("ltf")
+            if cfg.use_htf and cfg.req_htf and not htf_ok:
+                fails.append("htf")
+            if cfg.require_fvg and not z.fvg:
+                fails.append("fvg")
+            if cfg.confluence_only and not z.conf:
+                fails.append("conf")
+            if cfg.use_atr_filter and not (atr is not None and zh >= atr * cfg.atr_min_mult and zh <= atr * cfg.atr_max_mult):
+                fails.append("atr")
+            if not in_sub:
+                F["reject_not_in_ote_subzone"] += 1
+                continue
+            if not candle:
+                F["reject_candle"] += 1
+                continue
+            if fails:
+                F["reject_hard_any"] += 1
+                for f in fails:
+                    F["reject_hard_" + f] += 1
+                continue
+            sl = z.bot - zh * cfg.sl_buffer_pct if z.d == 1 else z.top + zh * cfg.sl_buffer_pct
+            tp = ctx["h0"] if z.d == 1 else ctx["l0"]
+            risk = (c - sl) if z.d == 1 else (sl - c)
+            reward = (tp - c) if (z.d == 1 and tp is not None) else ((c - tp) if tp is not None else None)
+            rr = (reward / risk) if (risk > 0 and reward is not None) else None
+            rr_ok = (not cfg.use_rr_filter) or (rr is not None and rr >= cfg.min_rr)
+            sweep = (ctx["sweep_lo"] is not None and l < ctx["sweep_lo"]) if z.d == 1 else \
+                    (ctx["sweep_hi"] is not None and h > ctx["sweep_hi"])
+            eqb = (ctx["eq"] is not None and c < ctx["eq"]) if z.d == 1 else (ctx["eq"] is not None and c > ctx["eq"])
+            score = (1 if ltf_ok else 0) + (1 if (cfg.use_htf and htf_ok) else 0) + (1 if z.fvg else 0) + \
+                    (1 if z.conf else 0) + (1 if z.touches == 1 else 0) + (1 if sweep else 0) + (1 if eqb else 0)
+            if not rr_ok:
+                F["reject_rr"] += 1
+                continue
+            # PATCH #2: independent of use_rr_filter, a trade needs a TP on the profitable side of entry
+            if tp is None or (tp <= c if z.d == 1 else tp >= c):
+                F["reject_tp_invalid"] += 1
+                continue
+            if score < cfg.min_score:
+                F["reject_score"] += 1
+                continue
+            z.fired = True
+            F["signal_fired"] += 1
+            self.signals.append({
+                "type": "SMC", "tf": self.tf, "bar_index": t, "bar_ms": ts, "close_ms": ts + self.tf_ms,
+                "dir": z.d, "label": z.lbl, "grade": "A+" if score >= 6 else ("A" if score == 5 else "B"),
+                "score": score, "entry": c, "sl": sl, "tp": tp, "rr": rr, "fvg": z.fvg, "conf": z.conf,
+                "touches": z.touches, "zone_ms": z.created_ms, "zone_id": z.zone_id})
+
+
+def analyze_tf(tf, rows, h4_rows, trace=False, smc_cfg=None, ott_cfg=None):
+    smc_cfg, ott_cfg = smc_cfg or SMC, ott_cfg or OTT_SIG
+    tf_ms = TF_MS[tf]
+    htf_ma, htf_line = build_htf([r[0] for r in rows], h4_rows, smc_cfg.ott, TF_MS[ENG.htf_timeframe])
+    eng = SmcEngine(smc_cfg, tf, tf_ms, trace=trace)
+    for i, r in enumerate(rows):
+        eng.step(r[0], r[1], r[2], r[3], r[4], htf_ma[i], htf_line[i])
+    ott_sigs, ott_tr = run_ott_signals(rows, tf, tf_ms, ott_cfg, trace=trace)
+    return eng, ott_sigs, ott_tr
+
+
+# =============================================================================
+# PERSISTENCE (atomic JSON, backup, corrupt-file recovery)
+# =============================================================================
+def atomic_write_json(path: str, obj: Any) -> None:
+    d = os.path.dirname(path) or "."
+    fd, tmp = tempfile.mkstemp(prefix=os.path.basename(path) + ".", suffix=".tmp", dir=d)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(obj, f, separators=(",", ":"))
             f.flush()
             os.fsync(f.fileno())
         if os.path.exists(path):
             try:
-                with open(path, "r", encoding="utf-8") as f:
-                    json.load(f)
-                shutil.copyfile(path, bak)
+                shutil.copy2(path, path + ".bak")
+            except OSError as e:
+                log.warning("backup copy failed: %s", e)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _read_json(path: str):
+    with open(path, encoding="utf-8") as f:
+        obj = json.load(f)
+    if not isinstance(obj, dict):
+        raise ValueError("not a JSON object")
+    return obj
+
+
+def load_json_recover(path: str):
+    """-> (obj|None, status) status: ok | missing | recovered_backup | corrupt"""
+    bak = path + ".bak"
+    if not os.path.exists(path):
+        if os.path.exists(bak):
+            try:
+                return _read_json(bak), "recovered_backup"
+            except (OSError, ValueError):
+                return None, "corrupt"
+        return None, "missing"
+    try:
+        return _read_json(path), "ok"
+    except (OSError, ValueError):
+        try:
+            os.replace(path, f"{path}.corrupt-{int(time.time())}")
+        except OSError:
+            pass
+        if os.path.exists(bak):
+            try:
+                return _read_json(bak), "recovered_backup"
             except (OSError, ValueError):
                 pass
-        os.replace(tmp, path)
+        return None, "corrupt"
 
-    def save(self) -> bool:
-        if self.state is None:
-            return False
-        self.state["updated_ts"] = int(time.time() * 1000)
-        try:
-            # candles first: if the state write fails, the cache is still a superset of history
-            self._atomic_write(self.candle_path, self.candle_bak, self.state.get("candles", {}))
-            slim = {k: v for k, v in self.state.items() if k != "candles"}
-            self._atomic_write(self.path, self.bak, slim, pretty=True)
-            return True
-        except (OSError, ValueError, TypeError) as e:
-            log.error("state save failed: %s", e)
-            return False
 
-    # ------------------------------------------------------------ alerts
-    def alert(self, key: str, msg: str, gap: int = ALERT_MIN_GAP_MS) -> None:
-        st = self.state
-        if st is None:
-            return
-        if self.now - st["alerts"].get(key, 0) < gap:
-            log.info("alert suppressed (rate limit): %s", key)
-            return
-        text = f"<b>{ENGINE_NAME} v{ENGINE_VERSION} | HEALTH ALERT</b>\n{esc(msg)}"
-        if self.tg.send(text):
-            st["alerts"][key] = self.now
+def new_state(now_ms: int) -> dict:
+    return {"v": 1, "first_run_ms": now_ms, "sent": {}, "trades": [], "health": {},
+            "last_signal_ms": None, "last_summary_date": None, "quarantine_pending": False}
 
-    # ------------------------------------------------------------ run
-    def run(self) -> int:
-        code = 0
-        try:
-            self.load_state()
-            assert self.state is not None
-            self.state["run_count"] += 1
-            for note in self.boot_notes:
-                log.warning(note)
-                self.alert("state:" + note[:40], note)
-            self.step_validate()
-            self.step_monitor()
-            self.step_analyze()
-            self.check_silence()
-            self.step_stats()
-            self.step_summary()
-        except Exception as e:  # noqa: BLE001
-            log.error("fatal: %s\n%s", e, traceback.format_exc())
-            if self.state is None:
-                code = 1
-            else:
-                try:
-                    self.alert("exception", f"Unhandled {type(e).__name__}: {e}")
-                except Exception:  # noqa: BLE001
-                    pass
-        finally:
-            if self.state is not None and not self.save():
-                code = 1
-        return code
 
-    # ------------------------------------------------------------ validate
-    def step_validate(self) -> None:
-        st = self.state
-        issues = []
-        try:
-            self.meta = self.client.instrument()
-            st["meta"] = self.meta
-        except ApiError as e:
-            self.meta = None
-            issues.append(f"instrument validation failed: {e}")
-        replay_from = None
-        for s in st["signals"].values():
-            if not is_final(s) and s["notified"]["new"]:
-                rp = s["replay_ts"] + 1
-                replay_from = rp if replay_from is None else min(replay_from, rp)
-        self.data = DataStore(st, self.client, self.now, replay_from)
-        self.data.refresh()
-        mid = None
-        try:
-            bid, ask = self.client.book()
-            mid = (bid + ask) / 2
-            self.book_mid = mid
-            floor = MIN_SPREAD_PCT * mid
-            self.spread, self.spread_note = max(ask - bid, floor), "measured"
-        except (ApiError, KeyError, IndexError, ValueError, TypeError) as e:
-            self.spread_note = "assumed"
-            issues.append(f"order book unavailable ({type(e).__name__}); spread assumed")
-        rows5 = st["candles"]["5m"]
-        last_px = rows5[-1][4] if rows5 else None
-        if last_px:
-            if mid is None:
-                self.spread = FALLBACK_SPREAD_PCT * last_px
-            self.dec = price_decimals(last_px, self.meta)
-        diverge = bool(mid and last_px and abs(last_px - mid) / mid > PRICE_DIVERGENCE)
-        if diverge:
-            issues.append(f"price divergence: last candle {last_px} vs book mid {mid}")
-        for name, prof in PROFILES.items():
-            probs = []
-            for tf in (prof.htf, prof.mtf, prof.ltf):
-                h = self.data.health.get(tf, {"ok": False, "issues": ["no data"]})
-                if not h["ok"]:
-                    probs.append(f"{tf}: {'; '.join(h['issues'])}")
-            if diverge:
-                probs.append("price divergence")
-            if self.meta is None:
-                probs.append("instrument not validated")
-            self.rel[name] = probs
-            if probs:
-                issues.append(f"{name} suppressed -> " + " | ".join(probs))
-        st["last_run"] = {"ts": self.now, "issues": issues, "spread": round(self.spread, 5),
-                          "spread_note": self.spread_note}
-        if issues:
-            log.warning("data issues: %s", issues)
-            if not market_closed(self.now):
-                self.alert("data", "Data/instrument issues:\n" + "\n".join(issues[:6]))
+def load_state(now_ms: int):
+    obj, status = load_json_recover(STATE_PATH)
+    st = new_state(now_ms)
+    if obj:
+        for k in st:
+            if k in obj:
+                st[k] = obj[k]
+        if not isinstance(st["sent"], dict) or not isinstance(st["trades"], list) or not isinstance(st["health"], dict):
+            st, status = new_state(now_ms), "corrupt"
+    return st, status
 
-    # ------------------------------------------------------------ notifications
-    def fmt_signal(self, s: dict) -> str:
-        dec = s["dec"]
-        direction = "LONG" if s["d"] == 1 else "SHORT"
-        conf = self.calibration(s["profile"], s["score"])
-        score = f"{s['score']}/100 " + (f"(similar-score hit rate {conf[0]:.0f}%, n={conf[1]})" if conf else "(raw, uncalibrated)")
-        return (
-            f"<b>GOLD | {esc(s['profile'])} | {direction}</b>\n"
-            f"Entry: <code>{s['entry_lo']:.{dec}f}</code> - <code>{s['entry_hi']:.{dec}f}</code>\n"
-            f"TP: <code>{s['tp']:.{dec}f}</code>\n"
-            f"SL: <code>{s['sl']:.{dec}f}</code>\n"
-            f"Net R:R: <b>{s['net_rr']:.2f}</b>\n"
-            f"Score: {score}\n"
-            f"Regime: {esc(s['regime'])}\n"
-            f"SMC: {esc(s['smc'])}\n"
-            f"Valid until: {manila_str(s['expires_ts'])} Manila\n"
-            f"Time: {manila_str(self.now)} Manila\n"
-            f"<code>{esc(s['id'])}</code>"
-        )
 
-    def fmt_outcome(self, s: dict) -> str:
-        dec = s["dec"]
-        head = f"GOLD | {s['profile']} | {'LONG' if s['d'] == 1 else 'SHORT'}"
-        st = s["status"]
-        if st == "TP":
-            title, body = "TP HIT", f"Result: <b>{fmt_r(s['r'])}</b> (net)"
-        elif st == "SL":
-            title, body = "SL HIT", f"Result: <b>{fmt_r(s['r'])}</b> (net)"
-        elif st == "EXPIRED":
-            if s.get("filled"):
-                title, body = "EXPIRED (filled, closed at timeout)", f"Result: <b>{fmt_r(s['r'])}</b> (net)"
-            else:
-                title, body = "EXPIRED (never filled)", "Not counted as win or loss."
-        else:
-            title, body = "INVALIDATED", f"Reason: {esc(s.get('reason', ''))}\nNot counted as win or loss."
-        return (
-            f"<b>{title}</b>\n{esc(head)}\n"
-            f"Entry: <code>{s['entry_lo']:.{dec}f} - {s['entry_hi']:.{dec}f}</code> | "
-            f"TP: <code>{s['tp']:.{dec}f}</code> | SL: <code>{s['sl']:.{dec}f}</code>\n"
-            f"{body}\nTime: {manila_str(s.get('resolved_ts') or self.now)} Manila\n"
-            f"<code>{esc(s['id'])}</code>"
-        )
+def load_cache() -> dict:
+    obj, _ = load_json_recover(CANDLE_PATH)
+    out: dict = {}
+    if not obj or not isinstance(obj.get("tf"), dict):
+        return out
+    for tf, rows in obj["tf"].items():
+        if not isinstance(rows, list):
+            continue
+        good = {}
+        for r in rows:
+            if isinstance(r, list) and len(r) == 6 and all(isinstance(x, (int, float)) for x in r):
+                good[int(r[0])] = r
+        out[tf] = [good[k] for k in sorted(good)]
+    return out
 
-    def flush_new(self) -> None:
-        for s in list(self.state["signals"].values()):
-            if s["status"] in ("PENDING", "ACTIVE") and not s["notified"]["new"]:
-                if self.now - s["created_ts"] > NOTIFY_TTL_MS:
-                    s["status"], s["reason"] = "VOID", "not delivered within TTL"
-                    s["notified"]["final"] = True
-                    continue
-                self._deliver_new(s)
 
-    def _deliver_new(self, s: dict) -> bool:
-        if self.tg.send(self.fmt_signal(s)):
-            s["notified"]["new"] = True
-            vf = -(-int(time.time() * 1000) // (5 * MIN)) * (5 * MIN)
-            s["valid_from_ts"] = max(s["valid_from_ts"], vf)
-            s["replay_ts"] = s["valid_from_ts"] - 1
-            self.save()
-            return True
-        return False
+def save_cache(cache: dict) -> None:
+    atomic_write_json(CANDLE_PATH, {"v": 1, "tf": cache})
 
-    def flush_final(self) -> None:
-        for s in self.state["signals"].values():
-            if s["notified"]["new"] and is_final(s) and s["status"] != "VOID" and not s["notified"]["final"]:
-                if self.tg.send(self.fmt_outcome(s)):
-                    s["notified"]["final"] = True
-                    self.save()
 
-    # ------------------------------------------------------------ monitoring
-    @staticmethod
-    def resolve(s: dict, status: str, ts: int, r: Optional[float], reason: str = "", exit_px: Optional[float] = None) -> None:
-        if is_final(s):
-            return
-        s["status"], s["resolved_ts"], s["r"], s["reason"], s["exit_px"] = status, ts, r, reason, exit_px
+# =============================================================================
+# DATA: pagination, cache, validation
+# =============================================================================
+def compute_anchors(now_ms: int) -> dict:
+    """DECISION: the cache start only moves on weekly boundaries, so replays are deterministic and do not
+    depend on when the engine ran within a week. Window is always >= min_bars closed bars."""
+    a = {tf: week_floor(now_ms - ENG.min_bars * TF_MS[tf]) for tf in ENG.timeframes}
+    h4 = TF_MS[ENG.htf_timeframe]
+    a[ENG.htf_timeframe] = week_floor(min(min(a.values()) - 4 * h4, now_ms - ENG.htf_min_bars * h4))
+    return a
 
-    def replay(self, s: dict, rows: list, times: list) -> None:
-        d = s["d"]
-        iv = TF_MS["5m"]
-        start = bisect.bisect_right(times, s["replay_ts"])
-        for t, o, h, l, c, v in rows[start:]:
-            s["replay_ts"] = t
-            if t < s["valid_from_ts"]:
-                continue
-            if s["status"] == "PENDING":
-                if t >= s["expires_ts"]:
-                    self.resolve(s, "EXPIRED", t, None, "pending expired unfilled")
-                    break
-                touched = (l <= s["ref"]) if d == 1 else (h >= s["ref"])
-                if touched:
-                    s["status"], s["filled"], s["fill_ts"] = "ACTIVE", True, t
-                    if (l <= s["sl"]) if d == 1 else (h >= s["sl"]):
-                        self.resolve(s, "SL", t + iv, -1.0, "stop hit on fill candle", s["sl"])
-                        break
-                    continue
-                if (h >= s["tp"]) if d == 1 else (l <= s["tp"]):
-                    self.resolve(s, "INVALIDATED", t + iv, None, "target reached before fill")
-                    break
-            elif s["status"] == "ACTIVE":
-                if t >= s["fill_ts"] + s["max_hold_ms"]:
-                    r = ((o - s["ref"]) * d - s["cost"]) / s["r_unit"]
-                    self.resolve(s, "EXPIRED", t, r, "max hold reached, closed at open", o)
-                    break
-                sl_hit = (l <= s["sl"]) if d == 1 else (h >= s["sl"])
-                tp_hit = (h >= s["tp"]) if d == 1 else (l <= s["tp"])
-                if sl_hit:
-                    self.resolve(s, "SL", t + iv, -1.0, "stop hit" + (" (same-candle TP unknown order)" if tp_hit else ""), s["sl"])
-                    break
-                if tp_hit:
-                    self.resolve(s, "TP", t + iv, s["net_rr"], "target hit", s["tp"])
-                    break
 
-    def step_monitor(self) -> None:
-        st = self.state
-        self.flush_new()
-        rows = st["candles"]["5m"]
-        times = [r[0] for r in rows]
-        for s in st["signals"].values():
-            if is_final(s) or not s["notified"]["new"]:
-                continue
-            if rows and rows[0][0] > s["replay_ts"] + 3 * TF_MS["5m"] and s["status"] != "PENDING":
-                log.warning("replay coverage gap for %s", s["id"])
-            self.replay(s, rows, times)
-        self.flush_final()
-        self.update_learning()
-        self.check_breakers()
-        cut = self.now - USED_EVENT_TTL_MS
-        st["used_events"] = {k: v for k, v in st["used_events"].items() if v >= cut}
+def fetch_range(client, tf: str, start_ms: int, end_ms: int):
+    tf_ms = TF_MS[tf]
+    step = ENG.page_bars * tf_ms
+    out: dict = {}
+    bad = 0
+    s = start_ms
+    while s <= end_ms:
+        e = min(end_ms, s + step - 1)
+        rows, b = client.candles(tf, s, e)
+        bad += b
+        for r in rows:
+            out[r[0]] = r
+        s = e + 1
+    return [out[k] for k in sorted(out)], bad
 
-    # ------------------------------------------------------------ learning
-    def filled_decided(self) -> list:
-        out = [s for s in self.state["signals"].values()
-               if s["status"] in ("TP", "SL") and s.get("filled") and s.get("r") is not None]
-        return sorted(out, key=lambda s: s["resolved_ts"])
 
-    def calibration(self, profile: str, score: int) -> Optional[tuple]:
-        near = [s for s in self.filled_decided() if s["profile"] == profile and abs(s["score"] - score) <= CALIB_BAND]
-        if len(near) < CALIB_MIN_N:
-            return None
-        return 100.0 * sum(1 for s in near if s["status"] == "TP") / len(near), len(near)
+def find_heal_start(ts_sorted: list, tf_ms: int, window: int):
+    """PATCH #3: open-time of the bar BEFORE the earliest open-market hole inside the most recent `window` bars
+    (the same region validate_rows blocks on), else None. Weekend/break gaps are not holes."""
+    recent = ts_sorted[-(window + 1):]
+    for a, b in zip(recent, recent[1:]):
+        if b - a > tf_ms and any(not market_closed(x) for x in range(a + tf_ms, b, tf_ms)):
+            return a
+    return None
 
-    def update_learning(self) -> None:
-        L = self.state["learning"]
-        sigs = self.filled_decided()
-        if len(sigs) == L.get("last_n", 0):
-            return
-        L["last_n"] = len(sigs)
-        new: dict = {}
-        reasons: dict = {}
-        dims = ("setup", "poi", "sweep", "regime", "session", "dir")
-        for pname in PROFILES:
-            ps = [s for s in sigs if s["profile"] == pname]
-            for dim in dims:
-                groups: dict = {}
-                for s in ps:
-                    groups.setdefault(str(s.get(dim)), []).append(s)
-                for val, g in groups.items():
-                    key = f"{pname}|{dim}={val}"
-                    n = len(g)
-                    avg = sum(x["r"] for x in g) / n
-                    wins = sum(1 for x in g if x["status"] == "TP")
-                    adj = 0
-                    if n >= LEARN_MIN_N:
-                        if avg <= -0.15:
-                            adj = min(ADJ_KEY_MAX, max(1, round(-avg * 6)))
-                        elif avg >= 0.35 and wilson_lower(wins, n) >= 0.40:
-                            adj = -2 if avg >= 0.7 else -1
-                    new[key] = adj
-                    reasons[key] = f"n={n} avgR={avg:+.2f} wins={wins}"
-        old = L["adjustments"]
-        for key in set(old) | set(new):
-            o, nv = old.get(key, 0), new.get(key, 0)
-            if o != nv:
-                L["log"].append({"ts": self.now, "key": key, "old": o, "new": nv,
-                                 "reason": reasons.get(key, "no data"), "min_n": LEARN_MIN_N})
-        L["log"] = L["log"][-LEARN_LOG_MAX:]
-        L["adjustments"] = {k: v for k, v in new.items() if v != 0}
 
-    def adjustment(self, keys: list) -> int:
-        adj = self.state["learning"]["adjustments"]
-        tot = sum(max(ADJ_KEY_MIN, min(ADJ_KEY_MAX, adj.get(k, 0))) for k in keys)
-        return max(ADJ_TOTAL_MIN, min(ADJ_TOTAL_MAX, tot))
+def update_tf(client, tf: str, cached: list, now_ms: int, anchor_ms: int):
+    tf_ms = TF_MS[tf]
+    by_t = {int(r[0]): r for r in cached}
+    start = max(max(by_t) if by_t else anchor_ms, anchor_ms)       # refetch the last cached bar too
+    heal = find_heal_start(sorted(k for k in by_t if k >= anchor_ms), tf_ms, ENG.gap_check_bars + 5)
+    if heal is not None and heal < start:
+        log.warning("%s: cache hole after %s UTC; refetching from there", tf, fmt_utc(heal))
+        start = max(heal, anchor_ms)
+    got, bad = fetch_range(client, tf, start, now_ms)
+    for r in got:
+        if r[0] + tf_ms <= now_ms:                                 # closed bars only
+            by_t[r[0]] = r
+    rows = [by_t[k] for k in sorted(by_t) if k >= anchor_ms]
+    return rows, {"bad": bad, "fetched": len(got), "served_from": got[0][0] if got else None}
 
-    def check_breakers(self) -> None:
-        sigs = self.filled_decided()
-        for pname, br in self.state["breakers"].items():
-            if self.now < br["paused_until"]:
-                continue
-            ps = [s for s in sigs if s["profile"] == pname and s["created_ts"] >= br["since_ts"]]
-            streak = 0
-            for s in reversed(ps):
-                if s["status"] == "SL":
-                    streak += 1
+
+def closed_only(rows: list, tf: str, now_ms: int) -> list:
+    tf_ms = TF_MS[tf]
+    return [r for r in rows if r[0] + tf_ms <= now_ms]
+
+
+def validate_rows(rows: list, tf: str, now_ms: int, min_valid: int) -> list:
+    tf_ms = TF_MS[tf]
+    issues = []
+    if len(rows) < min_valid:
+        return [f"only {len(rows)} bars (< {min_valid})"]
+    exp_last = (now_ms // tf_ms) * tf_ms - tf_ms
+    last = rows[-1][0]
+    if last < exp_last:
+        miss = [x for x in range(last + tf_ms, exp_last + 1, tf_ms) if not market_closed(x)]
+        if len(miss) > ENG.stale_bars:
+            issues.append(f"stale: last bar {fmt_utc(last)} UTC, expected {fmt_utc(exp_last)} ({len(miss)} open-market bars missing)")
+    old_gaps = 0
+    recent_missing = 0
+    gap_notes: list = []
+    for i in range(1, len(rows)):
+        d = rows[i][0] - rows[i - 1][0]
+        recent = i >= len(rows) - ENG.gap_check_bars
+        if d <= 0:
+            if recent:
+                issues.append(f"non-monotonic timestamps at {fmt_utc(rows[i][0])}")
+        elif d > tf_ms:
+            miss = [x for x in range(rows[i - 1][0] + tf_ms, rows[i][0], tf_ms) if not market_closed(x)]
+            if miss:
+                if recent:
+                    recent_missing += len(miss)
+                    gap_notes.append(f"gap before {fmt_utc(rows[i][0])} UTC: {len(miss)} open-market bars missing")
                 else:
-                    break
-            recent = ps[-BREAKER_WINDOW:]
-            net = sum(s["r"] for s in recent)
-            reason = None
-            if streak >= CONSEC_LOSS_LIMIT:
-                br["paused_until"], reason = self.now + CONSEC_PAUSE_MS, f"{streak} consecutive losses"
-            elif len(recent) >= BREAKER_MIN_N and net <= BREAKER_NET_R:
-                br["paused_until"], reason = self.now + BREAKER_PAUSE_MS, f"circuit breaker: net {net:+.2f}R over last {len(recent)}"
-            if reason:
-                br["since_ts"], br["reason"] = self.now, reason
-                self.state["learning"]["log"].append({"ts": self.now, "key": f"{pname}|breaker", "old": 0,
-                                                      "new": 1, "reason": reason, "min_n": BREAKER_MIN_N})
-                self.alert(f"breaker:{pname}", f"{pname} paused: {reason}")
+                    old_gaps += 1
+    if recent_missing > ENG.gap_tolerance:
+        issues.extend(gap_notes)
+    if old_gaps:
+        log.warning("%s: %d older gap(s) outside the recent %d bars (not blocking)", tf, old_gaps, ENG.gap_check_bars)
+    return issues
 
-    # ------------------------------------------------------------ analysis
-    def open_signals(self) -> list:
-        return [s for s in self.state["signals"].values() if s["status"] in ("PENDING", "ACTIVE")]
 
-    def day_r(self) -> float:
-        d0 = (self.now // DAY) * DAY
-        return sum(s["r"] for s in self.state["signals"].values()
-                   if s["status"] in ("TP", "SL", "EXPIRED") and s.get("filled") and s.get("r") is not None
-                   and (s.get("resolved_ts") or 0) >= d0)
+# =============================================================================
+# MESSAGES, DELIVERY, TRACKING
+# =============================================================================
+def sig_key(s: dict) -> str:
+    return f"{s['type']}|{s['tf']}|{s['bar_ms']}|{s['dir']}|{s.get('zone_id') or '-'}"
 
-    def gate(self, prof: Profile) -> Optional[str]:
-        st = self.state
-        if not self.tg.enabled:
-            return "telegram not configured"
-        if self.meta is None:
-            return "instrument not validated"
-        if self.rel.get(prof.name):
-            return "data unreliable"
-        if entry_blocked(self.now):
-            return "market closed / pre-close window"
-        br = st["breakers"][prof.name]
-        if self.now < br["paused_until"]:
-            return f"paused: {br['reason']}"
-        if self.day_r() <= DAILY_R_LIMIT:
-            return "daily R loss limit"
-        op = self.open_signals()
-        if len(op) >= MAX_OPEN_TOTAL:
-            return "max concurrent signals"
-        if sum(1 for s in op if s["profile"] == prof.name) >= prof.max_open:
-            return "profile max concurrent signals"
-        losses = [s for s in self.filled_decided() if s["profile"] == prof.name and s["status"] == "SL"]
-        if losses and self.now < losses[-1]["resolved_ts"] + prof.loss_cooldown_ms:
-            return "post-loss cooldown"
+
+def _px_code(x) -> str:
+    """Tap-to-copy price: Telegram copies only what is inside <code>."""
+    return f"<code>{fmt_px(x)}</code>"
+
+
+def _smc_text(s: dict) -> str:
+    side = "LONG" if s["dir"] == 1 else "SHORT"
+    flags = "FVG: " + ("yes" if s["fvg"] else "no") + (" | ★CONFLUENCE" if s["conf"] else "")
+    rr = "n/a" if s["rr"] is None else f"{s['rr']:.2f}"
+    return (f"<b>SMC</b> {side} {esc(s['label'])} [{esc(s['grade'])} {s['score']}/7] · RR {rr}\n"
+            f"Entry: {_px_code(s['entry'])}\n"
+            f"SL: {_px_code(s['sl'])}\n"
+            f"TP: {_px_code(s['tp'])}\n{flags}")
+
+
+def _ott_text(s: dict) -> str:
+    side = "BUY" if s["dir"] == 1 else "SELL"
+    return (f"<b>OTT</b> {side}\nPrice {fmt_px(s['price'])} · Support (MAvg) {fmt_px(s['mavg'])} · OTT[2] {fmt_px(s['ott'])}")
+
+
+def build_message(tf: str, d: int, smc: list, ott: list) -> str:
+    tag = "+".join(n for n, x in (("SMC", smc), ("OTT", ott)) if x)
+    first = (smc or ott)[0]
+    head = f"{'🟢' if d == 1 else '🔴'} <b>FLASHPOINT · {tag} · {esc(tf)}</b> · XAU ({esc(COIN)})"
+    body = "\n".join([_smc_text(s) for s in smc] + [_ott_text(s) for s in ott])
+    when = (f"Bar {fmt_pht(first['bar_ms'])}→{fmt_pht(first['close_ms'])[11:]} PHT "
+            f"({fmt_utc(first['bar_ms'])}→{fmt_utc(first['close_ms'])[11:]} UTC)")
+    return f"{head}\n{body}\n🕒 {when}"
+
+
+def trade_from_signal(s: dict, kind: str = "SMC") -> dict:
+    return {"id": sig_key(s), "kind": kind, "tf": s["tf"], "dir": s["dir"], "label": s["label"], "grade": s["grade"],
+            "score": s["score"], "entry": s["entry"], "sl": s["sl"], "tp": s["tp"], "rr": s["rr"],
+            "ideal_entry": s.get("orig_entry", s["entry"]),   # bar-close entry, kept for the idealized-vs-executable report
+            "entry_ms": s["close_ms"], "status": "open", "checked_to": s["close_ms"]}
+
+
+def ott_trade(s: dict):
+    """OTT-only has no SL/TP of its own. ASSUMED reporting rule: entry = signal close, SL = OTT line,
+    TP = ott_only_tp_r x risk. Returns None when the OTT line is not on the protective side of price."""
+    entry, sl, d = s.get("price"), s.get("ott"), s["dir"]
+    if entry is None or sl is None:
         return None
-
-    def reject_candidate(self, prof: Profile, c: dict, regime: str) -> Optional[str]:
-        d = c["d"]
-        keys = [f"{prof.name}|setup={c['setup']}", f"{prof.name}|poi={c['poi']}", f"{prof.name}|sweep={c['sweep']}",
-                f"{prof.name}|regime={c['regime']}", f"{prof.name}|session={c['session']}",
-                f"{prof.name}|dir={'LONG' if d == 1 else 'SHORT'}"]
-        tight = REGIME_TIGHT.get(regime, 4)
-        if (regime == "TREND_BULL" and d == -1) or (regime == "TREND_BEAR" and d == 1):
-            tight = 5
-        need = prof.min_score + tight + self.adjustment(keys)
-        c["need"] = need
-        if c["score"] < need:
-            return f"score {c['score']} < {need}"
-        ukey = f"{prof.name}|{d}|{c['events']['sweep_ts']}|{c['events']['mss_ts']}"
-        if ukey in self.state["used_events"]:
-            return "event already used"
-        c["ukey"] = ukey
-        for s in self.open_signals():
-            if s["profile"] == prof.name and s["d"] != d:
-                return "opposite open signal in profile"
-        same = [s for s in self.state["signals"].values()
-                if s["profile"] == prof.name and s["d"] == d and s["status"] != "VOID"]
-        if same and self.now - max(s["created_ts"] for s in same) < prof.signal_gap_ms:
-            return "signal spacing"
-        a15 = self.analyzer.I["15m"].atr[-1] or c["atr_ltf"]
-        for s in self.state["signals"].values():
-            if s["status"] == "VOID" or s["d"] != d or self.now - s["created_ts"] > DUP_WINDOW_MS:
-                continue
-            if abs(s["ref"] - c["ref"]) <= 0.6 * a15:
-                return "near-identical to existing signal"
-            if abs(s["tp"] - c["tp"]) <= 0.3 * a15 and abs(s["sl"] - c["sl"]) <= 0.3 * a15:
-                return "near-identical to existing signal"
+    risk = (entry - sl) * d
+    if risk <= 0:
         return None
+    return {"id": sig_key(s), "kind": "OTT", "tf": s["tf"], "dir": d, "label": "OTT cross", "grade": "-",
+            "score": 0, "entry": entry, "sl": sl, "tp": entry + d * risk * ENG.ott_only_tp_r,
+            "rr": ENG.ott_only_tp_r, "entry_ms": s["close_ms"], "status": "open", "checked_to": s["close_ms"]}
 
-    def step_analyze(self) -> None:
-        st = self.state
-        series = {tf: Series(tf, st["candles"][tf]) for tf in TFS if st["candles"][tf]}
-        if len(series) < len(TFS):
-            log.warning("analysis skipped: missing timeframes")
-            return
-        self.analyzer = Analyzer(series, self.now, self.spread, self.dec, None)
-        for name, prof in PROFILES.items():
-            diag: Counter = Counter()
-            why = self.gate(prof)
-            try:
-                regime = self.analyzer.regime(prof)
-                bias = bias_from_swings(self.analyzer.view(prof.htf, 1, prof.n_htf).sw)
-            except Exception as e:  # noqa: BLE001
-                log.error("%s regime/bias failed: %s", name, e)
-                continue
-            st["machines"][name] = {"ts": self.now, "regime": regime, "bias": bias,
-                                    "gate": why, "stages": {}}
-            if why:
-                log.info("%s: no new signals (%s)", name, why)
-                continue
-            cands = []
-            for d in (1, -1):
-                cands += self.analyzer.scan(prof, d, bias, regime, diag)
-            st["machines"][name]["stages"] = dict(diag)
-            ranked = sorted(cands, key=lambda c: (c["score"] - 5 * c["dist"], c["events"]["entry_ts"]), reverse=True)
-            chosen = None
-            rej: Counter = Counter()
-            for c in ranked:
-                reason = self.reject_candidate(prof, c, regime)
-                if reason:
-                    log.info("%s candidate rejected: %s", name, reason)
-                    rej["score_below_need" if reason.startswith("score") else reason] += 1
-                    continue
-                chosen = c
-                break
-            st["machines"][name]["rejects"] = dict(rej)
-            log.info("%s regime=%s bias=%s stages=%s -> %s", name, regime, bias, dict(diag),
-                     "signal" if chosen else "none")
-            if chosen:
-                self.emit(prof, chosen)
 
-    def emit(self, prof: Profile, c: dict) -> None:
-        st = self.state
-        st["counters"]["seq"] += 1
-        h = hashlib.sha1(c["ukey"].encode()).hexdigest()[:6]
-        sid = f"AUR-{prof.name[:2]}-{utc_dt(self.now).strftime('%Y%m%d%H%M')}-{st['counters']['seq']}-{h}"
-        d = c["d"]
-        valid_from = c["events"]["entry_ts"]
-        sig = {
-            "id": sid, "profile": prof.name, "d": d, "dir": "LONG" if d == 1 else "SHORT",
-            "created_ts": self.now, "valid_from_ts": valid_from, "replay_ts": valid_from - 1,
-            "expires_ts": min(self.now + prof.pending_expiry_ms, next_close_start(self.now)),
-            "max_hold_ms": prof.max_hold_ms, "status": "PENDING", "filled": False, "fill_ts": None,
-            "resolved_ts": None, "r": None, "exit_px": None, "reason": "",
-            "entry_lo": c["lo"], "entry_hi": c["hi"], "ref": c["ref"], "sl": c["sl"], "tp": c["tp"],
-            "risk": c["risk"], "cost": c["cost"], "r_unit": c["risk"] + c["cost"], "net_rr": round(c["rr"], 4),
-            "score": c["score"], "breakdown": c["breakdown"], "need": c.get("need"),
-            "regime": c["regime"], "setup": c["setup"], "poi": c["poi"], "sweep": c["sweep"],
-            "zone": c["zone"], "session": c["session"], "smc": c["smc"], "events": c["events"],
-            "tp_kind": c["tp_kind"], "dec": self.dec, "engine_version": ENGINE_VERSION,
-            "notified": {"new": False, "final": False},
-        }
-        st["signals"][sid] = sig
-        st["used_events"][c["ukey"]] = self.now
-        st["counters"]["last_signal_ts"] = self.now
-        self.save()
-        if self._deliver_new(sig):
-            log.info("signal sent: %s", sid)
+def entry_stale_reason(s: dict, price, rows5: list):
+    """None if the entry is still reachable; else why not. Risk (R) = distance entry->SL (OTT: price->OTT line).
+    Stale when SL/TP was already touched after the signal bar closed, price ran > max_chase_r past entry, or price
+    moved > max_adverse_r against it. Signals with no valid risk are not filtered."""
+    entry, sl = (s["entry"], s["sl"]) if s["type"] == "SMC" else (s.get("price"), s.get("ott"))
+    d = s["dir"]
+    if entry is None or sl is None:
+        return None
+    risk = (entry - sl) * d
+    if risk <= 0:
+        return None
+    tp = s.get("tp") if s["type"] == "SMC" else None
+    for r in rows5:
+        if r[0] < s["close_ms"]:
+            continue
+        sl_hit = r[3] <= sl if d == 1 else r[2] >= sl
+        tp_hit = tp is not None and (r[2] >= tp if d == 1 else r[3] <= tp)
+        if sl_hit:
+            return "SL already touched"
+        if tp_hit:
+            return "TP already touched"
+    if price is None:
+        return None
+    move = (price - entry) * d / risk
+    if move > ENG.max_chase_r:
+        return f"price ran {move:.2f}R past entry"
+    if move < -ENG.max_adverse_r:
+        return f"price moved {-move:.2f}R against entry"
+    return None
+
+
+def live_price(client, rows5: list):
+    """Live mid from the order book; falls back to the last closed 5m close."""
+    if client is not None:
+        try:
+            bid, ask = client.book()
+            return (bid + ask) / 2
+        except (ApiError, KeyError, IndexError, TypeError, ValueError) as e:
+            log.warning("live price unavailable, using last 5m close: %s", e)
+    return rows5[-1][4] if rows5 else None
+
+
+def reprice_entry(s: dict, bid, ask, min_rr_check: bool = True):
+    """Move an SMC entry from the stale signal-bar close to a limit just through the live touch
+    (long: ask + limit_cross_pct, short: bid - limit_cross_pct) so the order fills immediately instead of
+    waiting for price to come back and expiring. SL/TP stay as computed; risk and RR are recomputed from the new
+    entry. Returns None if OK, else a reason the signal must be dropped (new RR too low / entry beyond SL or TP)."""
+    if s["type"] != "SMC" or bid is None or ask is None:
+        return None
+    d = s["dir"]
+    cross = ENG.limit_cross_pct / 100.0
+    px = round(ask * (1 + cross) if d == 1 else bid * (1 - cross), PRICE_DEC)
+    sl, tp = s["sl"], s["tp"]
+    risk, reward = (px - sl) * d, (tp - px) * d
+    if risk <= 0 or reward <= 0:
+        return f"limit {px} is beyond SL/TP"
+    rr = reward / risk
+    if min_rr_check and SMC.use_rr_filter and rr < SMC.min_rr:
+        return f"RR {rr:.2f} < {SMC.min_rr} at limit {px}"
+    s["orig_entry"], s["entry"], s["rr"] = s["entry"], px, rr
+    return None
+
+
+def deliver(cands: list, state: dict, tg, now_ms: int, quarantine: bool = False) -> list:
+    """Dedupe on type|tf|bar|dir|zone. Failed sends are NOT recorded, so the next run retries inside the window.
+    SMC+OTT of the same direction on the same TF/bar go out as one combined message."""
+    sent_msgs = []
+    groups: dict = {}
+    for s in cands:
+        groups.setdefault((s["bar_ms"], s["tf"], s["dir"]), []).append(s)
+    for key in sorted(groups):
+        bar_ms, tf, d = key
+        todo = [s for s in groups[key] if sig_key(s) not in state["sent"]]
+        if not todo:
+            continue
+        smc = [s for s in todo if s["type"] == "SMC"]
+        ott = [s for s in todo if s["type"] == "OTT"]
+        text = None
+        if quarantine:                       # state was lost: mark as seen, never risk a duplicate
+            ok = True
         else:
-            log.warning("signal %s stored but not delivered; will retry within TTL", sid)
-
-    # ------------------------------------------------------------ diagnostics
-    @staticmethod
-    def funnel_line(m: dict) -> str:
-        parts = [f"regime={m.get('regime')} bias={m.get('bias')}"]
-        if m.get("gate"):
-            parts.append(f"GATE={m['gate']}")
-        stg = m.get("stages") or {}
-        if stg:
-            parts.append("stages " + " ".join(f"{k}={v}" for k, v in sorted(stg.items(), key=lambda kv: -kv[1])[:8]))
-        rj = m.get("rejects") or {}
-        if rj:
-            parts.append("rejected " + " ".join(f"{k}={v}" for k, v in sorted(rj.items(), key=lambda kv: -kv[1])[:4]))
-        return " | ".join(parts)
-
-    def check_silence(self) -> None:
-        st = self.state
-        created = [s["created_ts"] for s in st["signals"].values()]
-        last = st["counters"].get("last_signal_ts") or (max(created) if created else st["created_ts"])
-        if market_closed(self.now) or self.now - last < SILENCE_ALERT_MS:
-            return
-        lines = [f"No signal for {(self.now - last) / HOUR:.0f}h (engine is running)."]
-        if not self.tg.enabled:
-            lines.append("Telegram is NOT configured (TG_BOT_TOKEN/TG_CHAT_ID) - signals cannot be sent.")
-        for name, m in st["machines"].items():
-            lines.append(f"{name}: {self.funnel_line(m)}")
-        self.alert("silence", "\n".join(lines), gap=SILENCE_GAP_MS)
-
-    # ------------------------------------------------------------ stats / summary
-    def step_stats(self) -> None:
-        sigs = list(self.state["signals"].values())
-        st = compute_stats(sigs)
-        self.state["last_run"]["stats"] = {k: (None if isinstance(v, float) and not math.isfinite(v) else v)
-                                           for k, v in st.items()}
-        log.info("lifetime: %s", stats_line(st))
-
-    def step_summary(self) -> None:
-        st = self.state
-        today = utc_date(self.now)
-        due = today if utc_dt(self.now).hour >= SUMMARY_HOUR_UTC else utc_date(self.now - DAY)
-        last = st["summary"]["last_date"]
-        if last and due <= last:
-            return
-        if not last and utc_dt(self.now).hour < SUMMARY_HOUR_UTC and not st["signals"]:
-            return
-        d_dt = datetime.strptime(due, "%Y-%m-%d").replace(tzinfo=timezone.utc)
-        d0 = int(d_dt.timestamp() * 1000)
-        sigs = list(st["signals"].values())
-        resolved_today = [s for s in real_signals(sigs) if is_final(s) and d0 <= (s.get("resolved_ts") or 0) < d0 + DAY]
-        issued = sum(1 for s in real_signals(sigs) if d0 <= s["created_ts"] < d0 + DAY)
-        ds, ls_ = compute_stats(resolved_today), compute_stats(sigs)
-        lines = [f"<b>GOLD DAILY SUMMARY | {due} UTC</b>",
-                 f"Issued: {issued} | Open: {ls_['open']}",
-                 f"Day resolved: {ds['resolved']} | {ds['tp']}W/{ds['sl']}L | net {fmt_r(ds['net_r'])} | "
-                 f"unfilled-expired {ds['expired_unfilled']} | invalidated {ds['invalidated']}",
-                 "", "<b>Lifetime</b>", esc(stats_line(ls_)),
-                 f"Fill rate {fmt_pct(ls_['fill_rate'])} | Expiry rate {fmt_pct(ls_['expiry_rate'])} | "
-                 f"timeouts after fill {ls_['time_exits']}"]
-        for pname in PROFILES:
-            ps = compute_stats([s for s in sigs if s["profile"] == pname])
-            lines.append(esc(f"{pname}: {stats_line(ps)}"))
-        for dname in ("LONG", "SHORT"):
-            b = breakdown(sigs, "dir").get(dname)
-            if b:
-                lines.append(esc(f"{dname}: {b['tp']}W/{b['sl']}L net {fmt_r(b['net_r'])}"))
-        for pname, m in st["machines"].items():
-            lines.append(esc(f"{pname} funnel: {self.funnel_line(m)}"))
-        lines.append("")
-        lines.append(f"{ENGINE_NAME} v{ENGINE_VERSION}")
-        if self.tg.send("\n".join(lines)):
-            st["summary"]["last_date"] = due
+            text = build_message(tf, d, smc, ott)
+            ok = tg.send(text)
+        if not ok:
+            log.warning("send failed for %s %s %s; will retry while inside the window", tf, fmt_utc(bar_ms), d)
+            continue
+        for s in todo:
+            state["sent"][sig_key(s)] = now_ms
+        if not quarantine:
+            state["last_signal_ms"] = now_ms
+            kind = "SMC+OTT" if ott else "SMC"
+            for s in smc:
+                state["trades"].append(trade_from_signal(s, kind))
+            if ott and not smc and ENG.track_ott_only:
+                for s in ott:
+                    t = ott_trade(s)
+                    if t is not None:
+                        state["trades"].append(t)
+            sent_msgs.append(text)
+    return sent_msgs
 
 
-# ============================================================================
-# ENTRY POINT
-# ============================================================================
-def dump_funnel() -> int:
+def make_spread_getter(client):
+    box: dict = {}
+
+    def get():
+        if "v" not in box:
+            box["v"] = None
+            if client is not None:
+                try:
+                    bid, ask = client.book()
+                    box["v"] = (ask - bid) / ((ask + bid) / 2) * 100
+                except (ApiError, KeyError, IndexError, TypeError, ValueError) as e:
+                    log.warning("spread unavailable: %s", e)
+        return box["v"]
+    return get
+
+
+def resolve_trades(state: dict, rows5: list, get_spread) -> list:
+    """Filled at the signal-bar close; resolved on later 5m candles. SL and TP in one candle -> SL.
+    Costs (fees + current spread) are applied to reporting only."""
+    done = []
+    ts_list = [r[0] for r in rows5]
+    step5 = TF_MS[ENG.tracking_timeframe]
+    for tr in state["trades"]:
+        if tr["status"] != "open":
+            continue
+        if tr.get("tp") is None or tr.get("sl") is None:   # PATCH #2: never let one bad trade crash the run
+            log.error("trade %s has no TP/SL; marking INVALID", tr.get("id"))
+            tr["status"] = "INVALID"
+            continue
+        if rows5 and tr["entry_ms"] < rows5[0][0] - step5:
+            tr["status"] = "NO_DATA"
+            continue
+        res = None
+        for r in rows5[bisect.bisect_left(ts_list, tr["checked_to"]):]:
+            hi, lo = r[2], r[3]
+            if tr["dir"] == 1:
+                sl_hit, tp_hit = lo <= tr["sl"], hi >= tr["tp"]
+            else:
+                sl_hit, tp_hit = hi >= tr["sl"], lo <= tr["tp"]
+            if sl_hit:
+                res = ("SL", r[0])
+                break
+            if tp_hit:
+                res = ("TP", r[0])
+                break
+        if res is None:
+            if rows5:
+                tr["checked_to"] = rows5[-1][0] + step5
+            continue
+        entry = tr["entry"]
+        exit_px = tr["tp"] if res[0] == "TP" else tr["sl"]
+        gross = (exit_px - entry) / entry * 100 * tr["dir"]
+        risk_pct = abs(entry - tr["sl"]) / entry * 100
+        spread = get_spread()
+        cost = 2 * ENG.fee_per_side_pct + (spread or 0.0)
+        net = gross - cost
+        tr.update(notified=False, status=res[0], exit_ms=res[1], gross_pct=gross, cost_pct=cost, spread_pct=spread,
+                  net_pct=net, net_r=(net / risk_pct if risk_pct > 0 else None))
+        ie = tr.get("ideal_entry")                   # same SL/TP levels, but filled at the signal-bar close
+        if ie and ie > 0:
+            i_gross = (exit_px - ie) / ie * 100 * tr["dir"]
+            i_risk = abs(ie - tr["sl"]) / ie * 100
+            tr["ideal_net_r"] = (i_gross - cost) / i_risk if i_risk > 0 else None
+        done.append(tr)
+    closed = [t for t in state["trades"] if t["status"] != "open"]
+    if len(closed) > ENG.closed_trades_keep:
+        drop = set(id(t) for t in closed[:len(closed) - ENG.closed_trades_keep])
+        state["trades"] = [t for t in state["trades"] if id(t) not in drop]
+    return done
+
+
+def flush_result_notifications(state: dict, tg, now_ms: int) -> int:
+    """PATCH #8: a resolved trade stays notified=False until Telegram accepts the message (retried each tick,
+    given up after 24h). Trades resolved before this patch have no flag and are left alone."""
+    n = 0
+    for tr in state["trades"]:
+        if tr.get("status") not in ("TP", "SL") or tr.get("notified") is not False:
+            continue
+        if tr.get("kind") == "OTT":                  # paper-tracked for the summary only: never message
+            tr["notified"] = True
+            continue
+        if now_ms - tr.get("exit_ms", 0) > DAY_MS:
+            tr["notified"] = True
+            continue
+        if tg.send(result_message(tr)):
+            tr["notified"] = True
+            n += 1
+    return n
+
+
+def result_message(tr: dict) -> str:
+    side = "LONG" if tr["dir"] == 1 else "SHORT"
+    nr = "n/a" if tr.get("net_r") is None else f"{tr['net_r']:+.2f}R"
+    sp = "n/a" if tr.get("spread_pct") is None else f"{tr['spread_pct']:.3f}%"
+    return (f"{'✅' if tr['status'] == 'TP' else '❌'} <b>FLASHPOINT · SMC result · {esc(tr['tf'])}</b>\n"
+            f"{side} {esc(tr['label'])} [{esc(tr['grade'])} {tr['score']}/7] → <b>{tr['status']}</b>\n"
+            f"Entry: {_px_code(tr['entry'])}\n"
+            f"SL: {_px_code(tr['sl'])}\n"
+            f"TP: {_px_code(tr['tp'])}\n"
+            f"Net {tr['net_pct']:+.3f}% ({nr}) after fees {2 * ENG.fee_per_side_pct:.2f}% + spread {sp}\n"
+            f"Exit {fmt_pht(tr['exit_ms'])} PHT")
+
+
+# =============================================================================
+# HEALTH, SUMMARY
+# =============================================================================
+class Health:
+    def __init__(self, state: dict, tg, now_ms: int) -> None:
+        self.state, self.tg, self.now = state, tg, now_ms
+
+    def alert(self, key: str, text: str, min_interval_s: int | None = None) -> bool:
+        gap = ENG.health_min_interval_s if min_interval_s is None else min_interval_s
+        last = self.state["health"].get(key, 0)
+        if self.now - last < gap * 1000:
+            log.info("health alert suppressed (rate limit): %s", key)
+            return False
+        ok = self.tg.send("⚠️ <b>FLASHPOINT health</b>\n" + esc(text))
+        if ok:
+            self.state["health"][key] = self.now
+        return ok
+
+
+def open_hours_between(a_ms: int, b_ms: int) -> int:
+    n, x = 0, (a_ms // 3_600_000) * 3_600_000
+    while x < b_ms:
+        if not market_closed(x):
+            n += 1
+        x += 3_600_000
+    return n
+
+
+def check_no_signal(state: dict, health: Health, now_ms: int) -> None:
+    base = state.get("last_signal_ms") or state["first_run_ms"]
+    hours = open_hours_between(base, now_ms) if ENG.no_signal_open_hours_only else (now_ms - base) / 3_600_000
+    if hours >= ENG.no_signal_alert_hours:
+        health.alert("no_signal", f"No signals sent for {hours:.0f}h"
+                     f"{' of market-open time' if ENG.no_signal_open_hours_only else ''} "
+                     f"(last: {fmt_utc(base)} UTC).", ENG.no_signal_realert_s)
+
+
+def _wl(xs: list) -> str:
+    w = sum(1 for t in xs if t["status"] == "TP")
+    n = len(xs)
+    return "–" if n == 0 else f"{w}W {n - w}L {w / n * 100:.0f}%"
+
+
+def _net_r(xs: list) -> float:
+    return sum(t["net_r"] for t in xs if t.get("net_r") is not None)
+
+
+def _ideal_r(xs: list) -> float:
+    """Net R if every fill had happened at the bar-close entry (falls back to the real R for older trades)."""
+    return sum((t["ideal_net_r"] if t.get("ideal_net_r") is not None else t["net_r"])
+               for t in xs if t.get("net_r") is not None)
+
+
+def build_summary(state: dict, now_ms: int) -> str:
+    since = now_ms - DAY_MS
+    cnt: Counter = Counter()
+    for k, ms in state["sent"].items():
+        if ms >= since:
+            p = k.split("|")
+            cnt[(p[0], p[1])] += 1
+    sig_line = " | ".join(f"{ty} " + " ".join(f"{tf}:{cnt[(ty, tf)]}" for tf in ENG.timeframes) for ty in ("SMC", "OTT"))
+    tr = state["trades"]
+    allc = [t for t in tr if t["status"] in ("TP", "SL")]
+    rec = [t for t in allc if t.get("exit_ms", 0) >= since]
+    n_open = sum(1 for t in tr if t["status"] == "open")
+
+    def row(label: str, pred) -> str:
+        a, b = [t for t in rec if pred(t)], [t for t in allc if pred(t)]
+        return f"{label}: {_wl(a)} | all {_wl(b)}"
+
+    kind = lambda t: t.get("kind", "SMC")        # trades saved before v1.2 carry no kind: treated as SMC
+    lines = [f"📊 <b>FLASHPOINT daily summary</b>",
+             f"{fmt_utc(now_ms)} UTC · {fmt_pht(now_ms)} PHT",
+             f"Signals sent (24h): {sig_line}", "",
+             f"<b>Overall</b> (win rate = TP / (TP+SL), net of costs)",
+             f"24h: {_wl(rec)} · {_net_r(rec):+.2f}R",
+             f"All tracked: {_wl(allc)} · {_net_r(allc):+.2f}R · open {n_open}",
+             f"Executable (live limit) vs bar-close: 24h {_net_r(rec):+.2f}R vs {_ideal_r(rec):+.2f}R · "
+             f"all {_net_r(allc):+.2f}R vs {_ideal_r(allc):+.2f}R", "",
+             "<b>By type</b>  (24h | all)"]
+    for lab, key in (("SMC+OTT", "SMC+OTT"), ("SMC", "SMC"), ("OTT", "OTT")):
+        lines.append(row(lab + ("*" if key == "OTT" else ""), lambda t, k=key: kind(t) == k))
+    lines += ["", "<b>By timeframe</b>  (24h | all)"]
+    for tf in ENG.timeframes[::-1]:
+        lines.append(row(tf, lambda t, f=tf: t["tf"] == f))
+    if ENG.track_ott_only:
+        lines += ["", f"* OTT-only has no SL/TP: assumed rule SL = OTT line, TP = {ENG.ott_only_tp_r:g}R (not sent as alerts)."]
+    return "\n".join(lines)
+
+
+def maybe_summary(state: dict, tg, now_ms: int) -> None:
+    dt = utc_dt(now_ms)
+    today = dt.strftime("%Y-%m-%d")
+    if dt.hour < ENG.summary_hour_utc or state.get("last_summary_date") == today:
+        return
+    if tg.send(build_summary(state, now_ms)):
+        state["last_summary_date"] = today
+
+
+# =============================================================================
+# LIVE RUN
+# =============================================================================
+def acquire_lock():
+    if fcntl is None:
+        return True
+    fh = open(LOCK_PATH, "a+")                  # PATCH #7: "a+" so a losing contender cannot wipe the holder's timestamp
     try:
-        with open(STATE_FILE, "r", encoding="utf-8") as f:
-            st = json.load(f)
-    except (OSError, ValueError) as e:
-        print(f"cannot read {STATE_FILE}: {e}")
-        return 1
-    lr = st.get("last_run", {})
-    print(f"{ENGINE_NAME} funnel | runs={st.get('run_count')} | last run {manila_str(lr['ts']) if lr.get('ts') else 'n/a'} Manila")
-    for i in lr.get("issues", []):
-        print("  issue:", i)
-    ls = st.get("counters", {}).get("last_signal_ts")
-    print("  last signal:", manila_str(ls) + " Manila" if ls else "never")
-    print("  telegram configured:", bool(os.environ.get("TG_BOT_TOKEN") and os.environ.get("TG_CHAT_ID")))
-    for name, m in st.get("machines", {}).items():
-        print(f"  {name}: {Engine.funnel_line(m)}")
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        fh.close()
+        return None
+    try:
+        fh.seek(0)
+        fh.truncate(0)
+        fh.write(str(int(time.time() * 1000)))
+        fh.flush()
+    except OSError:
+        pass
+    return fh
+
+
+def marker_alert(path: str, now_ms: int, interval_s: int, text: str) -> bool:
+    """Telegram alert rate-limited by a marker file's mtime (works before/without the state file)."""
+    try:
+        if now_ms / 1000 - os.path.getmtime(path) < interval_s:
+            return False
+    except OSError:
+        pass
+    ok = Telegram().send(text)
+    if ok:
+        try:
+            with open(path, "w") as f:
+                f.write(str(now_ms))
+        except OSError:
+            pass
+    return ok
+
+
+def warn_if_hung(now_ms: int) -> bool:
+    """PATCH #7: lock is busy. If the holder started long ago it is hung: alert (rate limited by a marker file)."""
+    try:
+        with open(LOCK_PATH, encoding="utf-8") as f:
+            started = int(f.read().strip())
+    except (OSError, ValueError):
+        return False
+    age_s = (now_ms - started) / 1000
+    if age_s < ENG.hung_alert_s:
+        return False
+    return marker_alert(HUNG_PATH, now_ms, ENG.hung_realert_s,
+                        f"⚠️ <b>FLASHPOINT health</b>\nPrevious run has held the lock for {age_s / 60:.0f} min; "
+                        "it looks hung. New ticks are being skipped.")
+
+
+def ping_heartbeat() -> None:
+    """PATCH #7: optional dead-man's switch (healthchecks.io style). Absence of pings is what raises the alarm."""
+    url = os.environ.get("FLASHPOINT_HEARTBEAT_URL", "").strip()
+    if not url:
+        return
+    try:
+        requests.get(url, timeout=(5, 10))
+    except requests.RequestException as e:
+        log.warning("heartbeat ping failed: %s", type(e).__name__)
+
+
+def run_once(offline: bool = False) -> int:
+    global PRICE_DEC
+    validate_config()
+    now_ms = int(time.time() * 1000)
+    lock = acquire_lock()
+    if lock is None:
+        log.warning("another run holds the lock; exiting")
+        warn_if_hung(now_ms)
+        return 0
+    if not offline:
+        wait = settle_delay_s(now_ms)
+        if wait > 0:
+            log.info("waiting %.1fs for the closing candle to settle", wait)
+            time.sleep(wait)
+            now_ms = int(time.time() * 1000)
+    state, st_status = load_state(now_ms)
+    cache = load_cache()
+    tg = Telegram()
+    health = Health(state, tg, now_ms)
+    # PATCH #6: quarantine survives an aborted run; it is cleared only by a run that analysed every timeframe
+    fresh_problem = st_status in ("corrupt", "recovered_backup")
+    quarantine = fresh_problem or bool(state.get("quarantine_pending"))
+    if quarantine:
+        state["quarantine_pending"] = True
+    if fresh_problem:
+        log.error("state status=%s: this run marks in-window signals as seen without sending", st_status)
+        health.alert("state_recovery", f"State file problem ({st_status}); recovered/reset. "
+                     "This run suppressed sends to avoid duplicates.", 3600)
+    client = None if offline else HLClient()
+    if client is not None:
+        client.deadline = time.monotonic() + ENG.run_deadline_s
+    anchors = compute_anchors(now_ms)
+    htf = ENG.htf_timeframe
+    fetch_err: dict = {}
+
+    if client is not None:
+        try:
+            PRICE_DEC = min(client.instrument()["price_dec_max"], 4, ENG.price_display_decimals)
+        except (ApiError, KeyError, TypeError, ValueError) as e:
+            # from MIDAS: fail closed (also catches a delisted/renamed instrument)
+            log.error("instrument check failed: %s", e)
+            health.alert("api_instrument", f"instrument check failed, run aborted: {e}")
+            atomic_write_json(STATE_PATH, state)
+            return 1
+        for tf in ENG.timeframes + (htf,):
+            try:
+                cache[tf], info = update_tf(client, tf, cache.get(tf, []), now_ms, anchors[tf])
+                if info["bad"]:
+                    log.warning("%s: %d candle(s) rejected by the client sanity filter", tf, info["bad"])
+                log.info("%s: %d bars cached (fetched %d)", tf, len(cache[tf]), info["fetched"])
+            except ApiError as e:
+                fetch_err[tf] = str(e)
+                log.error("%s fetch failed: %s", tf, e)
+
+    data = {tf: closed_only(cache.get(tf, []), tf, now_ms) for tf in ENG.timeframes + (htf,)}
+    issues: dict = {}
+    for tf in ENG.timeframes + (htf,):
+        mv = ENG.min_valid_htf_bars if tf == htf else ENG.min_valid_bars
+        issues[tf] = validate_rows(data[tf], tf, now_ms, mv)
+        if tf in fetch_err:
+            issues[tf].insert(0, f"api error: {fetch_err[tf]}")
+        if issues[tf]:
+            log.error("%s data problem: %s", tf, "; ".join(issues[tf][:3]))
+            health.alert(f"data:{tf}", f"{tf} data problem, no signals: " + "; ".join(issues[tf][:3]))
+    htf_bad = bool(issues[htf])
+
+    cands: list = []
+    analysis_complete = not htf_bad
+    for tf in ENG.timeframes:
+        if htf_bad or issues[tf]:
+            analysis_complete = False
+            continue
+        try:
+            eng, ott_sigs, _ = analyze_tf(tf, data[tf], data[htf])
+        except Exception as e:  # keep the other timeframes alive
+            log.exception("analysis failed for %s", tf)
+            health.alert(f"engine:{tf}", f"{tf} analysis crashed: {type(e).__name__}: {e}")
+            analysis_complete = False
+            continue
+        cands += eng.signals + ott_sigs
+
+    live = []
+    for s in cands:
+        age = now_ms - s["close_ms"]
+        if not (0 <= age <= ENG.send_window_s * 1000):
+            continue
+        if ENG.block_when_market_closed and entry_blocked(s["close_ms"]):
+            log.info("blocked (market closed / Friday cutoff): %s", sig_key(s))
+            continue
+        live.append(s)
+    if live and ENG.entry_freshness and not quarantine:
+        rows5 = data.get("5m", [])
+        px_now = live_price(client, rows5)
+        fresh = []
+        for s in live:
+            why = entry_stale_reason(s, px_now, rows5)
+            if why:
+                log.info("skipped (entry not near market): %s -> %s", sig_key(s), why)
+            else:
+                fresh.append(s)
+        live = fresh
+    if live and ENG.limit_near_market and not quarantine and client is not None:
+        try:
+            bid_, ask_ = client.book()
+        except (ApiError, KeyError, IndexError, TypeError, ValueError) as e:
+            bid_ = ask_ = None
+            log.warning("limit repricing skipped (no order book), keeping bar-close entry: %s", e)
+        if bid_ is not None:
+            repriced = []
+            for s in live:
+                why = reprice_entry(s, bid_, ask_)
+                if why:
+                    log.info("skipped (limit repricing): %s -> %s", sig_key(s), why)
+                else:
+                    repriced.append(s)
+            live = repriced
+    sent = deliver(live, state, tg, now_ms, quarantine=quarantine)
+    log.info("signals in window: %d, messages sent: %d", len(live), len(sent))
+    if quarantine and analysis_complete:
+        state["quarantine_pending"] = False
+    # PATCH #1: alerts are out, so persist dedupe keys + new trades NOW; nothing after this may lose them.
+    atomic_write_json(STATE_PATH, state)
+
+    try:
+        resolve_trades(state, data.get(ENG.tracking_timeframe, []), make_spread_getter(client))
+        if ENG.notify_results and not quarantine:
+            flush_result_notifications(state, tg, now_ms)
+        check_no_signal(state, health, now_ms)
+        if not quarantine:
+            maybe_summary(state, tg, now_ms)
+    except Exception as e:  # keep the already-sent state safe; report instead of crashing
+        log.exception("post-delivery stage failed")
+        health.alert("post_delivery", f"post-delivery stage crashed: {type(e).__name__}: {e}")
+    cut = now_ms - ENG.sent_keep_days * DAY_MS
+    state["sent"] = {k: v for k, v in state["sent"].items() if v >= cut}
+    atomic_write_json(STATE_PATH, state)
+    if client is not None:
+        save_cache(cache)
+    ping_heartbeat()
     return 0
 
 
-def main() -> int:
-    if "--dump-funnel" in sys.argv:
-        return dump_funnel()
-    logging.basicConfig(level=logging.INFO, stream=sys.stdout,
-                        format="%(asctime)s %(levelname)s %(message)s")
-    return Engine().run()
+# =============================================================================
+# TOOLS: replay, funnel, parity
+# =============================================================================
+def load_for_tools(offline: bool) -> dict:
+    now_ms = int(time.time() * 1000)
+    cache = load_cache()
+    if not offline:
+        client = HLClient()
+        anchors = compute_anchors(now_ms)
+        for tf in ENG.timeframes + (ENG.htf_timeframe,):
+            cache[tf], _ = update_tf(client, tf, cache.get(tf, []), now_ms, anchors[tf])
+        save_cache(cache)
+    return {tf: closed_only(cache.get(tf, []), tf, now_ms) for tf in ENG.timeframes + (ENG.htf_timeframe,)}
+
+
+def cmd_replay(tf: str, offline: bool) -> int:
+    validate_config()
+    data = load_for_tools(offline)
+    if tf not in ENG.timeframes or not data.get(tf):
+        print(f"no data for {tf}", file=sys.stderr)
+        return 1
+    eng, ott_sigs, _ = analyze_tf(tf, data[tf], data[ENG.htf_timeframe])
+    allsig = sorted(eng.signals + ott_sigs, key=lambda s: (s["bar_ms"], s["type"]))
+    for s in allsig:
+        blk = " [would be blocked: market]" if entry_blocked(s["close_ms"]) else ""
+        head = f"{fmt_utc(s['bar_ms'])} UTC | {fmt_pht(s['bar_ms'])} PHT | close {fmt_utc(s['close_ms'])} UTC | {tf} {s['type']} "
+        if s["type"] == "SMC":
+            print(head + f"{'LONG' if s['dir'] == 1 else 'SHORT'} {s['label']} {s['grade']} {s['score']}/7 "
+                  f"entry={s['entry']:.4f} sl={s['sl']:.4f} tp={s['tp']:.4f} "
+                  f"rr={'n/a' if s['rr'] is None else format(s['rr'], '.2f')} fvg={'yes' if s['fvg'] else 'no'} "
+                  f"conf={'yes' if s['conf'] else 'no'} touches={s['touches']} zone={fmt_utc(s['zone_ms'])}{blk}")
+        else:
+            print(head + f"{'BUY' if s['dir'] == 1 else 'SELL'} price={s['price']:.4f} "
+                  f"support={s['mavg']:.4f} ott2={s['ott']:.4f}{blk}")
+    n_smc = sum(1 for s in allsig if s["type"] == "SMC")
+    print(f"# {tf}: {len(data[tf])} bars {fmt_utc(data[tf][0][0])} .. {fmt_utc(data[tf][-1][0])} UTC | "
+          f"SMC {n_smc} | OTT {len(allsig) - n_smc}", file=sys.stderr)
+    return 0
+
+
+def cmd_funnel(offline: bool) -> int:
+    validate_config()
+    data = load_for_tools(offline)
+    for tf in ENG.timeframes:
+        if not data.get(tf):
+            print(f"== {tf}: no data")
+            continue
+        eng, ott_sigs, _ = analyze_tf(tf, data[tf], data[ENG.htf_timeframe])
+        print(f"== {tf}: {len(data[tf])} bars | OTT cross signals {len(ott_sigs)}")
+        for k, v in sorted(eng.funnel.items()):
+            print(f"   {k:32s} {v}")
+    return 0
+
+
+def _parse_time(s: str) -> int:
+    s = s.strip()
+    try:
+        x = float(s)
+        return int(x if x > 1e11 else x * 1000)
+    except ValueError:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return int(dt.timestamp() * 1000)
+
+
+def read_tv_csv(path: str) -> list:
+    rows = []
+    with open(path, newline="", encoding="utf-8-sig") as f:
+        rd = csv.DictReader(f)
+        cols = {(c or "").strip().lower(): c for c in (rd.fieldnames or [])}
+        tcol = next((cols[k] for k in ("time", "date", "datetime", "timestamp") if k in cols), None)
+        if tcol is None or not all(k in cols for k in ("open", "high", "low", "close")):
+            raise ValueError("CSV needs time/open/high/low/close columns")
+        vcol = cols.get("volume")
+        for r in rd:
+            try:
+                rows.append([_parse_time(r[tcol]), float(r[cols["open"]]), float(r[cols["high"]]),
+                             float(r[cols["low"]]), float(r[cols["close"]]),
+                             float(r[vcol]) if vcol and r[vcol] not in (None, "") else 0.0])
+            except (ValueError, TypeError):
+                continue
+    rows.sort(key=lambda x: x[0])
+    return rows
+
+
+def aggregate_htf(rows: list, tf_ms: int, h_ms: int) -> list:
+    """Closed UTC-aligned 4h bars built from the CSV itself (first bucket dropped if partial)."""
+    buckets: dict = {}
+    order = []
+    for r in rows:
+        b = r[0] - r[0] % h_ms
+        if b not in buckets:
+            buckets[b] = [b, r[1], r[2], r[3], r[4], r[5]]
+            order.append(b)
+        else:
+            x = buckets[b]
+            x[2], x[3], x[4], x[5] = max(x[2], r[2]), min(x[3], r[3]), r[4], x[5] + r[5]
+    out = [buckets[b] for b in order]
+    if out and rows[0][0] != order[0]:
+        out.pop(0)
+    if out and rows[-1][0] + tf_ms < order[-1] + h_ms:
+        out.pop()
+    return out
+
+
+def cmd_parity(tf: str, path: str, htf_csv: str | None) -> int:
+    validate_config()
+    rows = read_tv_csv(path)
+    tf_ms = TF_MS[tf]
+    h4 = read_tv_csv(htf_csv) if htf_csv else aggregate_htf(rows, tf_ms, TF_MS[ENG.htf_timeframe])
+    eng, ott_sigs, ott_tr = analyze_tf(tf, rows, h4, trace=True)
+    by_bar: dict = {}
+    for s in eng.signals:
+        by_bar.setdefault(s["bar_index"], []).append(
+            f"{'LONG' if s['dir'] == 1 else 'SHORT'} {s['label']} {s['grade']} {s['score']}/7 "
+            f"E{s['entry']:.4f} SL{s['sl']:.4f} TP{s['tp']:.4f} RR{'na' if s['rr'] is None else format(s['rr'], '.2f')}")
+    out_path = os.path.join(DATA_DIR, f"flashpoint_parity_{tf}.csv")
+
+    def f(x):
+        return "" if x is None else repr(x)
+    with open(out_path, "w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(["time_utc", "time_pht", "open", "high", "low", "close", "mavg", "ott2", "htf_mavg", "htf_ott2",
+                    "msb_trend", "msb_market", "h0", "h1", "l0", "l1", "struct_flip", "zones", "smc_signal",
+                    "ott7_mavg", "ott7_line", "ott7_signal"])
+        for i, r in enumerate(rows):
+            m, line, hm, hl, trd, mk, h0, h1, l0, l1, flip, nz_ = eng.trace[i]
+            sm, sl_, sg = ott_tr[i]
+            w.writerow([fmt_utc(r[0]), fmt_pht(r[0]), r[1], r[2], r[3], r[4], f(m), f(line), f(hm), f(hl), trd, mk,
+                        f(h0), f(h1), f(l0), f(l1), int(flip), nz_, "; ".join(by_bar.get(i, [])),
+                        f(sm), f(sl_), {1: "BUY", -1: "SELL", 0: ""}[sg]])
+    flips = sum(1 for x in eng.trace if x[10])
+    print(f"wrote {out_path}: {len(rows)} bars, HTF bars {len(h4)}, SMC {len(eng.signals)}, OTT {len(ott_sigs)} | "
+          f"msb_guard={SMC.msb_guard}, structure flips={flips}, zones created={eng.funnel['zone_created']}")
+    return 0
+
+
+# =============================================================================
+# TESTS (python flashpoint.py --test)
+# =============================================================================
+def synth_rows(n: int, tf_ms: int, start_ms: int, seed: int = 7, base: float = 4000.0) -> list:
+    rnd = random.Random(seed)
+    px, drift, rows = base, 0.0, []
+    for i in range(n):
+        if i % 40 == 0:
+            drift = rnd.uniform(-1, 1) * base * 0.0012
+        o = px
+        c = o + drift + rnd.gauss(0, base * 0.0015)
+        hi = max(o, c) + abs(rnd.gauss(0, base * 0.0007))
+        lo = min(o, c) - abs(rnd.gauss(0, base * 0.0007))
+        rows.append([start_ms + i * tf_ms, o, hi, lo, c, 100.0])
+        px = c
+    return rows
+
+
+class FakeTg:
+    def __init__(self, results=None):
+        self.results, self.msgs = list(results or []), []
+
+    def send(self, text):
+        ok = self.results.pop(0) if self.results else True
+        if ok:
+            self.msgs.append(text)
+        return ok
+
+
+def _mk_sig(typ, bar_ms, d, zone_id=None, tf="15m"):
+    s = {"type": typ, "tf": tf, "bar_index": 0, "bar_ms": bar_ms, "close_ms": bar_ms + TF_MS[tf], "dir": d,
+         "zone_id": zone_id}
+    if typ == "SMC":
+        s.update(label="Bu-OB", grade="A", score=5, entry=100.0, sl=99.0, tp=103.0, rr=3.0, fvg=True, conf=False,
+                 touches=1, zone_ms=bar_ms - 5 * TF_MS[tf])
+    else:
+        s.update(price=100.0, mavg=100.1, ott=99.9)
+    return s
+
+
+class FlashpointTests(unittest.TestCase):
+    def test_ott_recursion_and_shift(self):
+        # WWMA on a constant series: ww[t] = 100 * (1 - (6/7)^(t+1)), recursion starts from 0 via nz()
+        o = Ott(OttParams("close", 7, 1.4, "WWMA"))
+        for t in range(8):
+            o.update(100.0)
+            self.assertAlmostEqual(o.mavg[t], 100 * (1 - (6 / 7) ** (t + 1)), places=10)
+        # bar 0 by hand: mavg=100/7, longStop = mavg-0.014*mavg, dir=1, mt=longStop, mavg>mt -> mt*(200+1.4)/200
+        m0 = 100 / 7
+        self.assertAlmostEqual(o.ott[0], m0 * (1 - 0.014) * (200 + 1.4) / 200, places=10)
+        # OTT[2] / OTT[3] shift
+        o2 = Ott(OttParams("close", 7, 1.4, "WWMA"))
+        outs = [o2.update(100.0 + t) for t in range(6)]
+        self.assertIsNone(outs[0][1])
+        self.assertIsNone(outs[1][1])
+        self.assertEqual(outs[2][1], o2.ott[0])
+        self.assertEqual(outs[5][1], o2.ott[3])
+        self.assertIsNone(outs[2][2])
+        self.assertEqual(outs[3][2], o2.ott[0])
+        # VAR on 100,101,...: cmo=0 (math.sum na) until bar 8, then |cmo|=1 and alpha=2/3
+        v = Ott(OttParams("close", 2, 1.4, "VAR"))
+        for t in range(10):
+            v.update(100.0 + t)
+        self.assertEqual(v.mavg[:8], [0.0] * 8)
+        self.assertAlmostEqual(v.mavg[8], 72.0, places=10)
+        self.assertAlmostEqual(v.mavg[9], (2 / 3) * 109 + (1 / 3) * 72.0, places=10)
+
+    def test_standalone_cross_semantics(self):
+        rows = synth_rows(400, TF_MS["15m"], 1_700_000_000_000 - 1_700_000_000_000 % TF_MS["15m"], seed=3)
+        sigs, _ = run_ott_signals(rows, "15m", TF_MS["15m"], OTT_SIG)
+        o = Ott(OTT_SIG.ott)
+        for r in rows:
+            o.update(r[4])
+        exp = []
+        for t in range(3, len(rows)):
+            m, mp, ln, lp = o.mavg[t], o.mavg[t - 1], o.ott[t - 2], o.ott[t - 3]
+            if m > ln and mp <= lp:
+                exp.append((t, 1))
+            if m < ln and mp >= lp:
+                exp.append((t, -1))
+        self.assertEqual([(s["bar_index"], s["dir"]) for s in sigs], exp)
+        self.assertTrue(any(d == 1 for _, d in exp) and any(d == -1 for _, d in exp))
+
+    def test_htf_no_lookahead(self):
+        h4ms, l15 = TF_MS["4h"], TF_MS["15m"]
+        t0 = 1_700_000_000_000 - 1_700_000_000_000 % h4ms
+        closes = [100, 103, 101, 106, 104, 108, 107, 111, 109, 114, 112, 116]
+        mk = lambda cl: [[t0 + k * h4ms, c, c + 1, c - 1, c, 1.0] for k, c in enumerate(cl)]
+        ref = Ott(SMC.ott)
+        for c in closes:
+            ref.update(c)
+        k = 7
+        ltf_ts = [t0 + k * h4ms + i * l15 for i in range(16)] + [t0 + (k + 1) * h4ms + i * l15 for i in range(16)]
+        # bars 0..6 closed, bar 7 (the one containing the first 16 LTF bars) still forming
+        ma, line = build_htf(ltf_ts, mk(closes)[:7], SMC.ott, h4ms)
+        for i in range(16):
+            self.assertEqual(ma[i], ref.mavg[6])
+            self.assertEqual(line[i], ref.ott[4])
+        # bar 7 now closed (and even rewritten): bucket-7 values must not move; bucket 8 sees bar 7
+        c2 = list(closes)
+        c2[7] = 999
+        ma2, line2 = build_htf(ltf_ts, mk(c2)[:8], SMC.ott, h4ms)
+        for i in range(16):                       # includes the LAST LTF bar of bucket 7
+            self.assertEqual(ma2[i], ref.mavg[6])
+            self.assertEqual(line2[i], ref.ott[4])
+        ref2 = Ott(SMC.ott)
+        for c in c2:
+            ref2.update(c)
+        self.assertEqual(ma2[16], ref2.mavg[7])
+        self.assertEqual(line2[16], ref2.ott[5])
+        # warm-up: before bar 2 the line is na
+        ma3, line3 = build_htf([t0 + 1 * h4ms + 5 * l15], mk(closes)[:3], SMC.ott, h4ms)
+        self.assertEqual(ma3[0], ref.mavg[0])
+        self.assertIsNone(line3[0])
+
+    def test_pine_style_descending_loops(self):
+        self.assertEqual(list(pine_range(5, 2)), [5, 4, 3, 2])
+        self.assertEqual(list(pine_range(2, 5)), [2, 3, 4, 5])
+        self.assertEqual(list(pine_range(3, 3)), [3])
+        self.assertEqual(list(pine_range(0, -2)), [0, -1, -2])
+        self.assertEqual(list(pine_range(None, 4)), [])
+        self.assertEqual(scan_last(5, 2, lambda i: i in (4, 3)), 3)     # descending: last visited = smallest
+        self.assertEqual(scan_last(2, 5, lambda i: i in (3, 4)), 4)     # ascending: last visited = largest
+        eng = SmcEngine(SMC, "15m", TF_MS["15m"])
+        rnd = random.Random(1)
+        n = 40
+        eng.O = [rnd.random() for _ in range(n)]
+        eng.C = [rnd.random() for _ in range(n)]
+        for _ in range(500):
+            a, b = rnd.randint(-12, n + 3), rnd.randint(-12, n + 3)
+            t = n - 1
+            for bearish in (True, False):
+                ref = scan_last(a, b, lambda i: 0 <= i <= t and ((eng.O[i] > eng.C[i]) if bearish else (eng.O[i] < eng.C[i])))
+                self.assertEqual(eng._scan(a, b, t, bearish), ref)
+        self.assertIsNone(eng._scan(None, 3, 5, True))
+
+    def test_retest_counting(self):
+        eng = SmcEngine(SMC, "15m", TF_MS["15m"])
+        z = Zone(1, False, "Bu-OB", False, 110.0, 100.0, 1_000, 0, SMC.ote_depth)
+        eng.zones.append(z)
+        ctx = {"ott_bull": True, "ott_bear": False, "htf_bull": True, "htf_bear": False, "atr": 5.0,
+               "sweep_lo": 105.0, "sweep_hi": None, "eq": 120.0, "h0": 130.0, "l0": 95.0}
+        outside = (125, 127, 120, 122)
+        qual = (101, 105, 100.5, 104)             # inside OTE sub-zone, bullish rejection candle
+        seq = [outside, qual, (103, 106, 101, 105), outside, qual, outside, qual]
+        touches, nsig = [], []
+        for i, (o, h, l, c) in enumerate(seq):
+            eng._process_zones(i, 10_000 + i * 900_000, o, h, l, c, ctx)
+            touches.append(z.touches)
+            nsig.append(len(eng.signals))
+        self.assertEqual(touches, [0, 1, 1, 1, 2, 2, 3])
+        self.assertEqual(nsig, [0, 1, 1, 1, 2, 2, 2])           # 3rd entry (touches=3 > 2) suppressed
+        self.assertEqual(eng.signals[0]["score"], 5)            # ltf+htf+touch1+sweep+eq
+        self.assertEqual(eng.signals[1]["score"], 4)
+        self.assertEqual(eng.funnel["skip_already_fired"], 1)
+        self.assertEqual(eng.funnel["skip_retests_exceeded"], 1)
+        # close beyond the zone kills it
+        eng._process_zones(7, 0, 99, 100, 90, 95, ctx)
+        self.assertEqual(eng.zones, [])
+
+    def test_atr_rma_seed(self):
+        eng = SmcEngine(SMC, "15m", TF_MS["15m"])
+        for i in range(20):
+            eng.step(i * 900_000, 100, 101, 99, 100, None, None)
+        self.assertAlmostEqual(eng.atr, 2.0, places=10)
+
+    def test_entry_freshness(self):
+        sm = _mk_sig("SMC", 0, 1, "z")                       # entry 100, SL 99, TP 103 -> risk 1.0
+        t0 = sm["close_ms"]
+        self.assertIsNone(entry_stale_reason(sm, 100.1, []))
+        self.assertIn("past entry", entry_stale_reason(sm, 100.4, []))        # ran 0.4R > 0.25R
+        self.assertIsNone(entry_stale_reason(sm, 99.6, []))                    # 0.4R against <= 0.5R
+        self.assertIn("against", entry_stale_reason(sm, 99.4, []))
+        self.assertEqual(entry_stale_reason(sm, 100.0, [[t0, 100, 100.2, 98.9, 99.5, 1]]), "SL already touched")
+        self.assertEqual(entry_stale_reason(sm, 100.0, [[t0, 100, 103.2, 99.5, 103, 1]]), "TP already touched")
+        self.assertIsNone(entry_stale_reason(sm, 100.0, [[t0 - 300000, 100, 110, 90, 100, 1]]))  # before signal: ignored
+        sh = dict(sm, dir=-1, sl=101.0, tp=97.0)
+        self.assertIn("past entry", entry_stale_reason(sh, 99.6, []))
+        ot = _mk_sig("OTT", 0, 1)                            # price 100, OTT 99.9 -> risk 0.1
+        self.assertIn("past entry", entry_stale_reason(ot, 100.05, []))
+        self.assertIsNone(entry_stale_reason(dict(ot, ott=100.5), 150, []))    # invalid risk: not filtered
+
+    def test_limit_near_market_reprice(self):
+        sm = _mk_sig("SMC", 0, 1, "z")                       # entry 100, SL 99, TP 103
+        self.assertIsNone(reprice_entry(sm, 100.2, 100.3))
+        self.assertEqual(sm["orig_entry"], 100.0)
+        self.assertGreaterEqual(sm["entry"], 100.3)           # long limit sits at/above the ask -> fills
+        self.assertAlmostEqual(sm["rr"], (103 - sm["entry"]) / (sm["entry"] - 99))
+        sh = dict(_mk_sig("SMC", 0, -1, "z"), sl=101.0, tp=97.0)
+        self.assertIsNone(reprice_entry(sh, 99.8, 99.9))
+        self.assertLessEqual(sh["entry"], 99.8)               # short limit at/below the bid -> fills
+        low = _mk_sig("SMC", 0, 1, "z")
+        self.assertIn("RR", reprice_entry(low, 101.9, 102.0))  # RR collapsed -> dropped
+        self.assertIn("beyond", reprice_entry(_mk_sig("SMC", 0, 1, "z"), 98.0, 98.5))  # limit at/below SL is invalid
+        ot = _mk_sig("OTT", 0, 1)
+        self.assertIsNone(reprice_entry(ot, 100.2, 100.3))    # OTT untouched
+        self.assertNotIn("orig_entry", ot)
+
+    def test_ideal_vs_executable_tracking(self):
+        sm = _mk_sig("SMC", 0, 1, "z")                       # bar-close entry 100, SL 99, TP 103
+        self.assertIsNone(reprice_entry(sm, 100.4, 100.5))   # live limit ~100.5 -> worse RR
+        st = new_state(0)
+        tr = trade_from_signal(sm)
+        st["trades"].append(tr)
+        self.assertEqual(tr["ideal_entry"], 100.0)
+        e = tr["entry_ms"]
+        resolve_trades(st, [[e, 100.6, 103.5, 100.5, 103, 1]], lambda: 0.0)   # TP hit
+        self.assertEqual(tr["status"], "TP")
+        self.assertGreater(tr["ideal_net_r"], tr["net_r"])   # the delay cost shows up as lost R
+        self.assertIn("vs", build_summary(st, e + 3_600_000))
+
+    def test_deduplication(self):
+        st = new_state(0)
+        now = 10_000_000_000
+        bar = now - 15 * 60_000 - TF_MS["15m"] + 60_000      # closed ~14 min ago
+        smc = _mk_sig("SMC", bar, 1, "123:Bu-OB")
+        ott = _mk_sig("OTT", bar, 1)
+        tg = FakeTg([False, True])
+        self.assertEqual(deliver([smc, ott], st, tg, now), [])          # send fails -> nothing recorded
+        self.assertEqual(st["sent"], {})
+        out = deliver([smc, ott], st, tg, now)                          # retry succeeds -> ONE combined message
+        self.assertEqual(len(out), 1)
+        self.assertIn("SMC+OTT", out[0])
+        self.assertEqual(len(st["trades"]), 1)
+        self.assertEqual(deliver([smc, ott], st, tg, now + 300_000), [])  # replay / restart: never resend
+        self.assertEqual(len(tg.msgs), 1)
+        smc2 = _mk_sig("SMC", bar, 1, "999:Bu-BB")                      # same bar, other zone -> new key
+        self.assertEqual(len(deliver([smc, ott, smc2], st, tg, now)), 1)
+        self.assertEqual(len(st["trades"]), 2)
+        short = _mk_sig("OTT", bar, -1)
+        self.assertEqual(len(deliver([short], st, tg, now)), 1)
+        st2 = new_state(0)
+        self.assertEqual(deliver([smc], st2, FakeTg(), now, quarantine=True), [])   # quarantine: seen, not sent
+        self.assertIn(sig_key(smc), st2["sent"])
+        self.assertEqual(st2["trades"], [])
+
+    def test_causality_and_determinism(self):
+        start = 1_700_000_000_000 - 1_700_000_000_000 % TF_MS["4h"]
+        rows = synth_rows(1500, TF_MS["15m"], start, seed=11)
+        h4 = synth_rows(300, TF_MS["4h"], start - 10 * TF_MS["4h"], seed=5)
+        e1, o1, _ = analyze_tf("15m", rows, h4)
+        e2, o2, _ = analyze_tf("15m", rows, h4)
+        self.assertEqual(e1.signals, e2.signals)
+        cut = 1100
+        e3, o3, _ = analyze_tf("15m", rows[:cut], h4)
+        self.assertEqual([s for s in e1.signals if s["bar_index"] < cut], e3.signals)
+        self.assertEqual([s for s in o1 if s["bar_index"] < cut], o3)
+        self.assertGreater(e1.funnel["zone_created"], 0)
+
+    def test_resolution_sl_first_and_costs(self):
+        st = new_state(0)
+        tr = trade_from_signal(_mk_sig("SMC", 0, 1, "1:x"))
+        st["trades"].append(tr)
+        e = tr["entry_ms"]
+        rows5 = [[e, 100, 100.5, 99.5, 100, 1], [e + 300_000, 100, 104, 98.5, 100, 1]]   # hits TP(103) and SL(99)
+        done = resolve_trades(st, rows5, lambda: 0.01)
+        self.assertEqual(done[0]["status"], "SL")
+        self.assertAlmostEqual(done[0]["gross_pct"], -1.0)
+        self.assertAlmostEqual(done[0]["net_pct"], -1.0 - 0.06 - 0.01)
+
+    # ---- regression tests for the 1.1.1 audit patches ---------------------------------
+    def test_patch2_tp_validity_without_rr_filter(self):
+        cfg = SmcConfig(use_rr_filter=False)
+        base = {"ott_bull": True, "ott_bear": False, "htf_bull": True, "htf_bear": False, "atr": 5.0,
+                "sweep_lo": 105.0, "sweep_hi": None, "eq": 120.0, "l0": 95.0}
+
+        def run(h0):
+            eng = SmcEngine(cfg, "15m", TF_MS["15m"])
+            eng.zones.append(Zone(1, False, "Bu-OB", False, 110.0, 100.0, 1_000, 0, cfg.ote_depth))
+            eng._process_zones(0, 10_000, 101, 105, 100.5, 104, dict(base, h0=h0))
+            return eng
+        self.assertEqual(run(None).signals, [])                  # no TP -> no signal
+        self.assertEqual(run(100.2).signals, [])                 # long with TP below entry -> no signal
+        self.assertEqual(run(None).funnel["reject_tp_invalid"], 1)
+        self.assertEqual(len(run(130.0).signals), 1)             # valid TP still fires
+        st = new_state(0)                                         # legacy/bad trade must not crash resolution
+        tr = trade_from_signal(_mk_sig("SMC", 0, 1, "1:x"))
+        tr["tp"] = None
+        st["trades"].append(tr)
+        self.assertEqual(resolve_trades(st, [[tr["entry_ms"], 100, 101, 99.5, 100, 1]], lambda: 0.0), [])
+        self.assertEqual(tr["status"], "INVALID")
+
+    def test_patch3_cache_hole_heals_and_weekend_is_not_a_hole(self):
+        tf, m = "15m", TF_MS["15m"]
+        now = 1_797_000_000_000 - 1_797_000_000_000 % m           # a Friday afternoon, market open
+        truth = synth_rows(1200, m, now - m - 1199 * m, seed=1)
+        hole = truth[-60][0]
+
+        class Full:
+            def candles(self, tf_, s_, e_):
+                return [r for r in truth if s_ <= r[0] <= e_], 0
+        rows, _ = update_tf(Full(), tf, [r for r in truth if r[0] != hole], now, truth[0][0])
+        self.assertTrue(any(r[0] == hole for r in rows))
+        self.assertEqual(validate_rows(closed_only(rows, tf, now), tf, now, 300), [])
+        # a normal weekend closure inside the recent window must NOT be treated as a hole
+        t0 = week_floor(now) - WEEK_MS
+        ts = [x for x in range(t0, t0 + 2 * WEEK_MS, m) if not market_closed(x)]
+        self.assertIsNone(find_heal_start(ts, m, 2000))
+        ts_hole = [x for x in ts if x != ts[500]]
+        self.assertEqual(find_heal_start(ts_hole, m, 2000), ts[499])
+
+    def test_patch7_deadline_and_hung_alert(self):
+        c = HLClient()
+        c.deadline = time.monotonic() - 1
+        with self.assertRaises(ApiError):                         # raised before any network I/O
+            c.post({"type": "meta"})
+        from unittest import mock
+        d = tempfile.mkdtemp()
+        sent: list = []
+
+        class TG:
+            enabled = True
+
+            def send(self, text):
+                sent.append(text)
+                return True
+        now = int(time.time() * 1000)                              # marker mtime is real wall-clock
+        with mock.patch.object(globals_ := sys.modules[__name__], "LOCK_PATH", os.path.join(d, "l")), \
+                mock.patch.object(globals_, "HUNG_PATH", os.path.join(d, "h")), \
+                mock.patch.object(globals_, "Telegram", TG):
+            with open(globals_.LOCK_PATH, "w") as f:
+                f.write(str(now - 5 * 60_000))
+            self.assertFalse(warn_if_hung(now))                   # 5 min: still a normal run
+            with open(globals_.LOCK_PATH, "w") as f:
+                f.write(str(now - 30 * 60_000))
+            self.assertTrue(warn_if_hung(now))                    # 30 min: hung -> alert
+            self.assertFalse(warn_if_hung(now))                   # rate limited by the marker file
+        self.assertEqual(len(sent), 1)
+
+    def test_patch1_state_persisted_before_late_failure(self):
+        from unittest import mock
+        mod = sys.modules[__name__]
+        d = tempfile.mkdtemp()
+        now = int(time.time() * 1000)
+        cache = {}
+        for tf_, n in {"5m": 3300, "15m": 3300, "1h": 3300, "4h": 600}.items():
+            m = TF_MS[tf_]
+            cache[tf_] = synth_rows(n, m, (now // m) * m - m - (n - 1) * m, seed=9)
+        m15 = TF_MS["15m"]
+        bar = (now // m15) * m15 - m15
+        sent: list = []
+
+        class TG:
+            enabled = True
+
+            def send(self, text):
+                sent.append(text)
+                return True
+
+        def fake_analyze(tf, rows, h4, **k):
+            class E:
+                signals: list = []
+            e = E()
+            if tf == "15m":
+                e.signals = [_mk_sig("SMC", bar, 1, "123:Bu-OB", tf="15m")]
+            return e, [], []
+
+        def boom(*a, **k):
+            raise RuntimeError("simulated late-stage failure")
+        with mock.patch.object(mod, "STATE_PATH", os.path.join(d, "s.json")), \
+                mock.patch.object(mod, "CANDLE_PATH", os.path.join(d, "c.json")), \
+                mock.patch.object(mod, "LOCK_PATH", os.path.join(d, "l")), \
+                mock.patch.object(mod, "Telegram", TG), mock.patch.object(mod, "analyze_tf", fake_analyze), \
+                mock.patch.object(mod, "entry_blocked", lambda ms: False), \
+                mock.patch.object(mod, "entry_stale_reason", lambda *a, **k: None):
+            atomic_write_json(mod.CANDLE_PATH, {"v": 1, "tf": cache})
+            with mock.patch.object(mod, "resolve_trades", boom):
+                self.assertEqual(run_once(offline=True), 0)       # no crash, state survives
+            self.assertTrue(os.path.exists(mod.STATE_PATH))
+            first = sum("\u00b7 SMC \u00b7 15m" in x for x in sent)
+            self.assertEqual(first, 1)
+            run_once(offline=True)                                # next tick: must NOT resend
+            self.assertEqual(sum("\u00b7 SMC \u00b7 15m" in x for x in sent), 1)
+
+    # ---- regression tests for the 1.1.2 audit patches ---------------------------------
+    def test_patch4_settle_delay(self):
+        b = 1_800_000_000_000 - 1_800_000_000_000 % 900_000          # a 15m/5m/1h-aligned boundary
+        self.assertAlmostEqual(settle_delay_s(b + 2_000), 8.0)        # 2s after the close -> wait 8s more
+        self.assertAlmostEqual(settle_delay_s(b), 10.0)
+        self.assertEqual(settle_delay_s(b + 10_000), 0.0)
+        self.assertEqual(settle_delay_s(b + 150_000), 0.0)            # mid-bar tick: no wait
+
+    def test_patch6_quarantine_survives_aborted_run(self):
+        from unittest import mock
+        mod = sys.modules[__name__]
+        d = tempfile.mkdtemp()
+        now = int(time.time() * 1000)
+        cache = {}
+        for tf_, n in {"5m": 3300, "15m": 3300, "1h": 3300, "4h": 600}.items():
+            m = TF_MS[tf_]
+            cache[tf_] = synth_rows(n, m, (now // m) * m - m - (n - 1) * m, seed=9)
+        m15 = TF_MS["15m"]
+        bar = (now // m15) * m15 - m15
+        sent: list = []
+
+        class TG:
+            enabled = True
+
+            def send(self, text):
+                sent.append(text)
+                return True
+
+        class DeadClient:                                             # instrument check fails -> run aborts early
+            deadline = None
+
+            def instrument(self):
+                raise ApiError("boom")
+
+        def fake_analyze(tf, rows, h4, **k):
+            class E:
+                signals: list = []
+            e = E()
+            if tf == "15m":
+                e.signals = [_mk_sig("SMC", bar, 1, "123:Bu-OB", tf="15m")]
+            return e, [], []
+        n_sig = lambda: sum("\u00b7 SMC \u00b7 15m" in x for x in sent)
+        with mock.patch.object(mod, "STATE_PATH", os.path.join(d, "s.json")), \
+                mock.patch.object(mod, "CANDLE_PATH", os.path.join(d, "c.json")), \
+                mock.patch.object(mod, "LOCK_PATH", os.path.join(d, "l")), \
+                mock.patch.object(mod, "Telegram", TG), mock.patch.object(mod, "analyze_tf", fake_analyze), \
+                mock.patch.object(mod, "entry_blocked", lambda ms: False), \
+                mock.patch.object(mod, "settle_delay_s", lambda ms: 0.0):
+            atomic_write_json(mod.CANDLE_PATH, {"v": 1, "tf": cache})
+            with open(mod.STATE_PATH, "w") as f:
+                f.write("{corrupt")                                   # unrecoverable state, no .bak
+            with mock.patch.object(mod, "HLClient", DeadClient):
+                self.assertEqual(run_once(offline=False), 1)          # aborted before any delivery
+            saved = json.load(open(mod.STATE_PATH))
+            self.assertTrue(saved["quarantine_pending"])              # flag persisted through the abort
+            self.assertEqual(run_once(offline=True), 0)               # next run: must NOT send, only mark seen
+            self.assertEqual(n_sig(), 0)
+            saved = json.load(open(mod.STATE_PATH))
+            self.assertFalse(saved["quarantine_pending"])             # cleared by a complete analysis
+            self.assertTrue(any(k.startswith("SMC|15m|") for k in saved["sent"]))
+            run_once(offline=True)
+            self.assertEqual(n_sig(), 0)                              # and it never leaks out afterwards
+
+    def test_patch8_result_notification_retried(self):
+        st = new_state(0)
+        tr = trade_from_signal(_mk_sig("SMC", 0, 1, "1:x"))
+        st["trades"].append(tr)
+        e = tr["entry_ms"]
+        resolve_trades(st, [[e, 100, 104, 100, 103, 1]], lambda: 0.0)   # TP
+        self.assertEqual(tr["status"], "TP")
+        self.assertIs(tr["notified"], False)
+        now = tr["exit_ms"] + 60_000
+        tg = FakeTg([False, True])
+        self.assertEqual(flush_result_notifications(st, tg, now), 0)    # Telegram down: stays pending
+        self.assertIs(tr["notified"], False)
+        self.assertEqual(flush_result_notifications(st, tg, now), 1)    # retried next tick
+        self.assertEqual(flush_result_notifications(st, tg, now), 0)    # and only once
+        old = {"status": "SL", "notified": False, "exit_ms": 0, "dir": 1, "tf": "15m", "label": "x", "grade": "B",
+               "score": 4, "net_pct": -1.0, "net_r": -1.0, "spread_pct": 0.0}
+        st["trades"].append(old)
+        self.assertEqual(flush_result_notifications(st, FakeTg(), 10 * DAY_MS), 0)   # >24h old: dropped, no spam
+        self.assertIs(old["notified"], True)
+
+    def test_patch_hygiene(self):
+        import dataclasses
+        from unittest import mock
+        mod = sys.modules[__name__]
+        long = "\n".join(f"<b>line {i}</b> " + "x" * 50 for i in range(200))
+        out = safe_truncate(long)
+        self.assertLessEqual(len(out), 4000)
+        self.assertEqual(out.count("<b>"), out.count("</b>"))          # no split tag
+        self.assertEqual(safe_truncate("short"), "short")
+        with mock.patch.object(mod, "SMC", dataclasses.replace(SMC, htf_tf="1h")):
+            with self.assertRaises(ValueError):
+                validate_config()                                       # htf_tf can no longer silently diverge
+        d = tempfile.mkdtemp()
+        sent: list = []
+
+        class TG:
+            enabled = True
+
+            def send(self, t):
+                sent.append(t)
+                return True
+        with mock.patch.object(mod, "Telegram", TG):
+            p = os.path.join(d, "crash")
+            now = int(time.time() * 1000)
+            self.assertTrue(marker_alert(p, now, 3600, "x"))
+            self.assertFalse(marker_alert(p, now, 3600, "x"))           # rate limited
+        self.assertEqual(len(sent), 1)
+
+    def test_msb_guard_switch_is_effective(self):
+        ms, h4ms = TF_MS["15m"], TF_MS["4h"]
+        start = 1_700_000_000_000 - 1_700_000_000_000 % h4ms
+        rows = synth_rows(1400, ms, start, seed=4)
+        h4 = synth_rows(1400 * ms // h4ms + 40, h4ms, start - 6 * h4ms, seed=504)
+        import dataclasses
+        dead, _, _ = analyze_tf("15m", rows, h4, smc_cfg=dataclasses.replace(SMC, msb_guard="dead"))
+        lag, _, _ = analyze_tf("15m", rows, h4, smc_cfg=dataclasses.replace(SMC, msb_guard="lagged"))
+        self.assertGreater(dead.funnel["struct_flip_bull"] + dead.funnel["struct_flip_bear"],
+                           lag.funnel["struct_flip_bull"] + lag.funnel["struct_flip_bear"])
+
+
+def run_tests() -> int:
+    suite = unittest.defaultTestLoader.loadTestsFromTestCase(FlashpointTests)
+    res = unittest.TextTestRunner(verbosity=2).run(suite)
+    return 0 if res.wasSuccessful() else 1
+
+
+# =============================================================================
+def main(argv=None) -> int:
+    global SMC
+    ap = argparse.ArgumentParser(description="FLASHPOINT signal engine")
+    ap.add_argument("--replay", metavar="TF")
+    ap.add_argument("--parity", nargs=2, metavar=("TF", "FILE"))
+    ap.add_argument("--htf-csv", metavar="FILE", help="optional 4h TradingView export for --parity")
+    ap.add_argument("--dump-funnel", action="store_true")
+    ap.add_argument("--offline", action="store_true", help="use cached candles only (no network)")
+    ap.add_argument("--test", action="store_true")
+    ap.add_argument("--msb-guard", choices=("dead", "lagged"),
+                    help="override SMC.msb_guard for this invocation (see the DECISION note in SmcConfig)")
+    ap.add_argument("-v", "--verbose", action="store_true")
+    a = ap.parse_args(argv)
+    logging.basicConfig(level=logging.DEBUG if a.verbose else logging.INFO,
+                        format="%(asctime)s %(levelname)s %(message)s", stream=sys.stderr)
+    if a.msb_guard:
+        SMC = dc_replace(SMC, msb_guard=a.msb_guard)
+    try:
+        if a.test:
+            return run_tests()
+        if a.replay:
+            return cmd_replay(a.replay, a.offline)
+        if a.parity:
+            return cmd_parity(a.parity[0], a.parity[1], a.htf_csv)
+        if a.dump_funnel:
+            return cmd_funnel(a.offline)
+        return run_once(offline=a.offline)
+    except ApiError as e:
+        log.error("API error: %s", e)
+        return 2
+    except Exception as e:  # PATCH hygiene: an unexpected crash of the live run must not be silent
+        log.exception("unhandled error")
+        if not (a.test or a.replay or a.parity or a.dump_funnel):
+            marker_alert(CRASH_PATH, int(time.time() * 1000), ENG.crash_realert_s,
+                         f"⚠️ <b>FLASHPOINT health</b>\nRun crashed: {esc(type(e).__name__)}: {esc(str(e))[:300]}")
+        return 3
 
 
 if __name__ == "__main__":
