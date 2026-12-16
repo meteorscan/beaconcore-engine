@@ -211,11 +211,11 @@
       "rr": 1.5,
       "entry_ms": 1797453300000,
       "status": "open",
-      "checked_to": 1797454500000
+      "checked_to": 1797454800000
     }
   ],
   "health": {},
   "last_signal_ms": 1797453324927,
-  "last_summary_date": "2026-12-15",
+  "last_summary_date": "2026-12-16",
   "quarantine_pending": false
 }
