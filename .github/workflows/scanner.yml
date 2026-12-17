@@ -1,0 +1,105 @@
+name: Scalp Swing Scanner
+
+on:
+  workflow_dispatch:
+    inputs:
+      full_report:
+        description: "Send a full GOLD market report on this run"
+        required: false
+        default: false
+        type: boolean
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: scalp-swing-scanner-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4.2.2
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5.6.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: python -m pip install --upgrade pip && python -m pip install -r requirements.txt
+
+      - name: Run GOLD signal engine
+        env:
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          HL_GOLD_ASSET: ${{ vars.HL_GOLD_ASSET || 'GOLD' }}
+          HL_GOLD_DEX: ${{ vars.HL_GOLD_DEX }}
+          HL_API_URL: ${{ vars.HL_API_URL || 'https://api.hyperliquid.xyz' }}
+          HL_REQUEST_TIMEOUT: "15"
+          HL_REQUEST_RETRIES: "3"
+          CANDLE_HISTORY_BARS: ${{ vars.CANDLE_HISTORY_BARS || '350' }}
+          STALE_CANDLE_MULTIPLIER: ${{ vars.STALE_CANDLE_MULTIPLIER || '2.5' }}
+          MINIMUM_DATA_COVERAGE: ${{ vars.MINIMUM_DATA_COVERAGE || '65' }}
+          STRONG_SIGNAL_SCORE: ${{ vars.STRONG_SIGNAL_SCORE || '80' }}
+          VALID_SIGNAL_SCORE: ${{ vars.VALID_SIGNAL_SCORE || '70' }}
+          WATCHLIST_SCORE: ${{ vars.WATCHLIST_SCORE || '55' }}
+          SIGNAL_COOLDOWN_HOURS: ${{ vars.SIGNAL_COOLDOWN_HOURS || '3' }}
+          SETUP_EXPIRY_HOURS: ${{ vars.SETUP_EXPIRY_HOURS || '12' }}
+          OI_CHANGE_ALERT_PCT: ${{ vars.OI_CHANGE_ALERT_PCT || '3' }}
+          ABNORMAL_FUNDING_ABS: ${{ vars.ABNORMAL_FUNDING_ABS || '0.0005' }}
+          VOLATILITY_ALERT_ATR_PCT: ${{ vars.VOLATILITY_ALERT_ATR_PCT || '0.008' }}
+          VOLATILITY_EXPANSION_MULTIPLIER: ${{ vars.VOLATILITY_EXPANSION_MULTIPLIER || '1.5' }}
+          FRED_CALENDAR_LOOKAHEAD_DAYS: ${{ vars.FRED_CALENDAR_LOOKAHEAD_DAYS || '14' }}
+          MACRO_REFRESH_HOURS: ${{ vars.MACRO_REFRESH_HOURS || '6' }}
+          ACCOUNT_EQUITY_USD: ${{ secrets.ACCOUNT_EQUITY_USD }}
+          CONTRACT_MULTIPLIER: ${{ secrets.CONTRACT_MULTIPLIER }}
+          CONFIGURED_LEVERAGE: ${{ vars.CONFIGURED_LEVERAGE }}
+          TAKER_FEE_RATE: ${{ vars.TAKER_FEE_RATE }}
+          EXPECTED_HOLD_HOURS: ${{ vars.EXPECTED_HOLD_HOURS }}
+          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
+          FRED_DXY_SERIES: ${{ vars.FRED_DXY_SERIES }}
+          MACRO_RSS_URLS: ${{ vars.MACRO_RSS_URLS }}
+          MAX_ACCOUNT_RISK_PCT: "0.5"
+          MAX_CONCURRENT_RISK_PCT: "1.0"
+          MINIMUM_REWARD_RISK: "1.8"
+          FORCE_FULL_REPORT: ${{ github.event_name == 'workflow_dispatch' && inputs.full_report || false }}
+        run: |
+          if [[ "$FORCE_FULL_REPORT" == "true" ]]; then
+            python signal_engine.py --report
+          else
+            python signal_engine.py
+          fi
+
+      - name: Persist cooldown state and candle cache
+        if: always()
+        env:
+          GH_REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin "$GH_REF_NAME:refs/remotes/origin/$GH_REF_NAME"
+          git rebase "origin/$GH_REF_NAME"
+          for file in state.json candle_cache.json; do
+            if [[ -f "$file" ]]; then
+              git add -- "$file"
+            fi
+          done
+          if git diff --cached --quiet; then
+            echo "No JSON state changes to persist."
+            exit 0
+          fi
+          git commit -m "chore: update GOLD scanner state [skip ci]"
+          git push origin "HEAD:$GH_REF_NAME"
