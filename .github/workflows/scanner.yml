@@ -1,6 +1,11 @@
 name: Scalp Swing Scanner
 
 on:
+  # DEVIATION: original had no schedule, so the scanner never ran unattended.
+  # 15m main TF -> poll every 15m. GitHub cron may drift/skip under load; the
+  # engine's candle cache + cooldown state make late/missed runs harmless.
+  schedule:
+    - cron: "*/15 * * * *"
   workflow_dispatch:
     inputs:
       full_report:
@@ -15,6 +20,8 @@ env:
 permissions:
   contents: write
 
+# Serialize runs so state.json / candle_cache.json are never written concurrently.
+# Queue (don't cancel): a cancelled run would lose its cooldown state.
 concurrency:
   group: scalp-swing-scanner-${{ github.ref }}
   cancel-in-progress: false
@@ -28,7 +35,8 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4.2.2
         with:
-          fetch-depth: 0
+          # Persist step only needs the branch tip; full history is wasted time.
+          fetch-depth: 1
 
       - name: Set up Python
         uses: actions/setup-python@v5.6.0
@@ -42,8 +50,14 @@ jobs:
 
       - name: Run GOLD signal engine
         env:
+          # Secrets
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
+          ACCOUNT_EQUITY_USD: ${{ secrets.ACCOUNT_EQUITY_USD }}
+          CONTRACT_MULTIPLIER: ${{ secrets.CONTRACT_MULTIPLIER }}
+
+          # Market / transport
           HL_GOLD_ASSET: ${{ vars.HL_GOLD_ASSET || 'GOLD' }}
           HL_GOLD_DEX: ${{ vars.HL_GOLD_DEX }}
           HL_API_URL: ${{ vars.HL_API_URL || 'https://api.hyperliquid.xyz' }}
@@ -52,37 +66,47 @@ jobs:
           CANDLE_HISTORY_BARS: ${{ vars.CANDLE_HISTORY_BARS || '350' }}
           STALE_CANDLE_MULTIPLIER: ${{ vars.STALE_CANDLE_MULTIPLIER || '2.5' }}
           MINIMUM_DATA_COVERAGE: ${{ vars.MINIMUM_DATA_COVERAGE || '65' }}
+
+          # Scoring / lifecycle
           STRONG_SIGNAL_SCORE: ${{ vars.STRONG_SIGNAL_SCORE || '80' }}
           VALID_SIGNAL_SCORE: ${{ vars.VALID_SIGNAL_SCORE || '70' }}
           WATCHLIST_SCORE: ${{ vars.WATCHLIST_SCORE || '55' }}
           SIGNAL_COOLDOWN_HOURS: ${{ vars.SIGNAL_COOLDOWN_HOURS || '3' }}
           SETUP_EXPIRY_HOURS: ${{ vars.SETUP_EXPIRY_HOURS || '12' }}
+
+          # Alerts
           OI_CHANGE_ALERT_PCT: ${{ vars.OI_CHANGE_ALERT_PCT || '3' }}
           ABNORMAL_FUNDING_ABS: ${{ vars.ABNORMAL_FUNDING_ABS || '0.0005' }}
           VOLATILITY_ALERT_ATR_PCT: ${{ vars.VOLATILITY_ALERT_ATR_PCT || '0.008' }}
           VOLATILITY_EXPANSION_MULTIPLIER: ${{ vars.VOLATILITY_EXPANSION_MULTIPLIER || '1.5' }}
+
+          # Macro
           FRED_CALENDAR_LOOKAHEAD_DAYS: ${{ vars.FRED_CALENDAR_LOOKAHEAD_DAYS || '14' }}
           MACRO_REFRESH_HOURS: ${{ vars.MACRO_REFRESH_HOURS || '6' }}
-          ACCOUNT_EQUITY_USD: ${{ secrets.ACCOUNT_EQUITY_USD }}
-          CONTRACT_MULTIPLIER: ${{ secrets.CONTRACT_MULTIPLIER }}
+          FRED_DXY_SERIES: ${{ vars.FRED_DXY_SERIES }}
+          MACRO_RSS_URLS: ${{ vars.MACRO_RSS_URLS }}
+
+          # Risk / sizing
           CONFIGURED_LEVERAGE: ${{ vars.CONFIGURED_LEVERAGE }}
           TAKER_FEE_RATE: ${{ vars.TAKER_FEE_RATE }}
           EXPECTED_HOLD_HOURS: ${{ vars.EXPECTED_HOLD_HOURS }}
-          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
-          FRED_DXY_SERIES: ${{ vars.FRED_DXY_SERIES }}
-          MACRO_RSS_URLS: ${{ vars.MACRO_RSS_URLS }}
           MAX_ACCOUNT_RISK_PCT: "0.5"
           MAX_CONCURRENT_RISK_PCT: "1.0"
           MINIMUM_REWARD_RISK: "1.8"
-          FORCE_FULL_REPORT: ${{ github.event_name == 'workflow_dispatch' && inputs.full_report || false }}
+
+          # Passed via env, never interpolated into the script body (injection-safe).
+          # Empty on schedule runs -> normal scan.
+          FULL_REPORT_INPUT: ${{ inputs.full_report }}
         run: |
-          if [[ "$FORCE_FULL_REPORT" == "true" ]]; then
-            python signal_engine.py --report
-          else
-            python signal_engine.py
+          set -euo pipefail
+          args=()
+          if [[ "${FULL_REPORT_INPUT:-}" == "true" ]]; then
+            args+=(--report)
           fi
+          python -u signal_engine.py "${args[@]}"
 
       - name: Persist cooldown state and candle cache
+        # Runs even when the engine step fails so partial state/cache isn't lost.
         if: always()
         env:
           GH_REF_NAME: ${{ github.ref_name }}
@@ -90,16 +114,40 @@ jobs:
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git fetch origin "$GH_REF_NAME:refs/remotes/origin/$GH_REF_NAME"
-          git rebase "origin/$GH_REF_NAME"
-          for file in state.json candle_cache.json; do
-            if [[ -f "$file" ]]; then
-              git add -- "$file"
-            fi
+
+          files=()
+          for f in state.json candle_cache.json; do
+            [[ -f "$f" ]] && files+=("$f")
           done
-          if git diff --cached --quiet; then
-            echo "No JSON state changes to persist."
+          if [[ ${#files[@]} -eq 0 ]]; then
+            echo "No state files present."
             exit 0
           fi
-          git commit -m "chore: update GOLD scanner state [skip ci]"
-          git push origin "HEAD:$GH_REF_NAME"
+
+          # Snapshot this run's output outside the tree. Rebase is avoided entirely:
+          # reset to the latest remote tip, drop our files back on top, commit, push.
+          # No dirty-tree errors, no JSON merge conflicts, this run's state always wins.
+          snap="$(mktemp -d)"
+          cp -- "${files[@]}" "$snap/"
+
+          for attempt in 1 2 3 4; do
+            git fetch --depth=1 origin "$GH_REF_NAME"
+            git reset --hard FETCH_HEAD
+            cp -- "$snap"/* .
+            git add -- "${files[@]}"
+
+            if git diff --cached --quiet; then
+              echo "No JSON state changes to persist."
+              exit 0
+            fi
+
+            git commit -m "chore: update GOLD scanner state [skip ci]"
+            if git push origin "HEAD:$GH_REF_NAME"; then
+              exit 0
+            fi
+            echo "Push rejected (attempt $attempt), retrying..." >&2
+            sleep $((attempt * 2))
+          done
+
+          echo "Failed to push state after 4 attempts" >&2
+          exit 1
