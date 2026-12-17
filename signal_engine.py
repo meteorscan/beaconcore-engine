@@ -1333,8 +1333,11 @@ def build_strategy_candidates(frames: dict[str, pd.DataFrame], structures: dict[
             range_high = float(prior["h"].max())
             range_low = float(prior["l"].min())
             range_width = range_high - range_low
-            range_is_compact = range_width <= max(6.0 * atr, close * 0.025)
-            if range_is_compact and close > range_high and body_bull:
+            # Only the ATR bound: the old max(6*ATR, 2.5% of price) resolved to the 2.5% leg
+            # on gold (~$100 at $4,000), so almost any 20-bar range counted as compact.
+            range_is_compact = range_width <= BREAKOUT_MAX_RANGE_ATR * atr
+            # M8: like Pullback, trade only in the direction the 4h/1d trend supports.
+            if higher["LONG"] and range_is_compact and close > range_high and body_bull:
                 candidates.append({"strategy": "Breakout", "direction": "LONG", "timeframe": tf,
                                    "entry_reference": range_high, "entry_zone_low": range_high - 0.15 * atr,
                                    "entry_zone_high": range_high + 0.20 * atr, "atr": atr,
@@ -1343,7 +1346,7 @@ def build_strategy_candidates(frames: dict[str, pd.DataFrame], structures: dict[
                                    "signal_candle_time": last_close_time, "invalidation_price": range_high - 0.15 * atr,
                                    "reason": f"Closed-candle range break with relative volume {relvol:.2f}x.",
                                    "invalidation": "A confirmed close back below the entry zone under the broken range high."})
-            if range_is_compact and close < range_low and body_bear:
+            if higher["SHORT"] and range_is_compact and close < range_low and body_bear:
                 candidates.append({"strategy": "Breakout", "direction": "SHORT", "timeframe": tf,
                                    "entry_reference": range_low, "entry_zone_low": range_low - 0.20 * atr,
                                    "entry_zone_high": range_low + 0.15 * atr, "atr": atr,
@@ -1351,7 +1354,8 @@ def build_strategy_candidates(frames: dict[str, pd.DataFrame], structures: dict[
                                    "reason": f"Closed-candle range break with relative volume {relvol:.2f}x.",
                                    "invalidation": "A confirmed close back above the entry zone over the broken range low."})
 
-        # C. Reversal: RSI divergence at confirmed pivots plus a confirmed CHOCH.
+        # C. Reversal: RSI divergence at confirmed pivots plus a confirmed CHOCH, taken only
+        # when it resumes the higher-timeframe trend (a counter-trend reversal is not traded).
         confirmed = df.iloc[:-3]
         piv_lo = confirmed[confirmed["pivot_low"]].tail(2)
         piv_hi = confirmed[confirmed["pivot_high"]].tail(2)
@@ -1363,7 +1367,7 @@ def build_strategy_candidates(frames: dict[str, pd.DataFrame], structures: dict[
             bull_div = float(new["l"]) < float(old["l"]) and old_rsi is not None and new_rsi is not None and new_rsi > old_rsi + 3
             bull_div_low = float(new["l"]) if bull_div else None
         swing_failure_low = bool(structure.get("swing_failure_low"))
-        if (bull_div or swing_failure_low) and structure.get("choch_up"):
+        if higher["LONG"] and (bull_div or swing_failure_low) and structure.get("choch_up"):
             level = structure.get("resistance") or close
             invalidation_price = bull_div_low if bull_div_low is not None else float(row["l"])
             evidence = "RSI bullish divergence" if bull_div else "a bullish swing-failure pattern"
@@ -1384,7 +1388,7 @@ def build_strategy_candidates(frames: dict[str, pd.DataFrame], structures: dict[
             bear_div = float(new["h"]) > float(old["h"]) and old_rsi is not None and new_rsi is not None and new_rsi < old_rsi - 3
             bear_div_high = float(new["h"]) if bear_div else None
         swing_failure_high = bool(structure.get("swing_failure_high"))
-        if (bear_div or swing_failure_high) and structure.get("choch_down"):
+        if higher["SHORT"] and (bear_div or swing_failure_high) and structure.get("choch_down"):
             level = structure.get("support") or close
             invalidation_price = bear_div_high if bear_div_high is not None else float(row["h"])
             evidence = "RSI bearish divergence" if bear_div else "a bearish swing-failure pattern"
@@ -1596,6 +1600,8 @@ def same_live_setup(existing: dict[str, Any], candidate: dict[str, Any], now: in
 
 
 LIVE_SETUP_STATUSES = ("watching", "entry_zone_touched_unverified")
+# A breakout only counts when the prior 20-bar range was tight: at most this many ATRs wide.
+BREAKOUT_MAX_RANGE_ATR = 6.0
 # Fields full_report_text reads from a setup; older stored records may lack some.
 REPORT_SETUP_KEYS = ("strategy", "direction", "timeframe", "entry_zone", "entry_reference", "tp1", "tp2",
                      "stop_loss", "reward_risk_tp1", "reward_risk_tp2", "score", "coverage_pct",
@@ -2723,10 +2729,11 @@ def self_test() -> None:
     bo_interval = INTERVAL_MS["15m"]
     bo_start = utc_ms() - 300 * bo_interval
 
-    def breakout_frame(final: dict[str, float]) -> pd.DataFrame:
+    def breakout_frame(final: dict[str, float], base: float = 100.0, drift: float = 0.0) -> pd.DataFrame:
+        """240 quiet bars (optionally drifting in the last 20), then one signal bar."""
         bo_rows = []
         for i in range(240):
-            px = 100 + 0.4 * math.sin(i / 3)
+            px = base + 0.4 * math.sin(i / 3) + drift * max(0, i - 220)
             bo_rows.append({"t": bo_start + i * bo_interval, "T": bo_start + (i + 1) * bo_interval - 1,
                             "o": px - 0.1, "h": px + 0.3, "l": px - 0.3, "c": px, "v": 100.0})
         bo_rows.append({"t": bo_start + 240 * bo_interval, "T": bo_start + 241 * bo_interval - 1, **final})
@@ -2734,10 +2741,25 @@ def self_test() -> None:
         bo_df["time"] = pd.to_datetime(bo_df["t"], unit="ms", utc=True)
         return add_indicators(bo_df.set_index("time").astype(float), "15m")
 
+    def trend_frame(direction: int, interval_name: str) -> pd.DataFrame:
+        """A steady trend: direction=1 gives trend_direction 1, -1 gives -1, 0 a flat market."""
+        step_ms = INTERVAL_MS[interval_name]
+        first = utc_ms() - 260 * step_ms
+        t_rows = []
+        for i in range(240):
+            px = 500.0 + direction * i * 0.5 if direction else 500.0 + 0.2 * math.sin(i / 3)
+            t_rows.append({"t": first + i * step_ms, "T": first + (i + 1) * step_ms - 1,
+                           "o": px - 0.1, "h": px + 0.3, "l": px - 0.3, "c": px, "v": 100.0})
+        t_df = pd.DataFrame(t_rows)
+        t_df["time"] = pd.to_datetime(t_df["t"], unit="ms", utc=True)
+        return add_indicators(t_df.set_index("time").astype(float), interval_name)
+    assert [trend_direction(trend_frame(d, "4h")) for d in (1, -1, 0)] == [1, -1, 0]
+
     for bo_direction, bo_final in (("LONG", {"o": 100.2, "h": 101.8, "l": 100.1, "c": 101.6, "v": 400.0}),
                                    ("SHORT", {"o": 99.8, "h": 99.9, "l": 98.2, "c": 98.4, "v": 400.0})):
         bo_df = breakout_frame(bo_final)
-        found = [x for x in build_strategy_candidates({"15m": bo_df}, {"15m": extract_structure(bo_df)}, {}, {})
+        htf = trend_frame(1 if bo_direction == "LONG" else -1, "4h")
+        found = [x for x in build_strategy_candidates({"15m": bo_df, "4h": htf, "1d": htf}, {"15m": extract_structure(bo_df)}, {}, {})
                  if x["strategy"] == "Breakout" and x["direction"] == bo_direction]
         assert len(found) == 1, bo_direction
         cand = found[0]
@@ -2747,6 +2769,47 @@ def self_test() -> None:
         else:
             assert abs(cand["invalidation_price"] - cand["entry_zone_high"]) < 1e-9
             assert cand["invalidation_price"] > cand["entry_reference"]
+
+    # ---- M8: Breakout and Reversal need the higher-timeframe trend to agree ----
+    up4, down4, flat4 = trend_frame(1, "4h"), trend_frame(-1, "4h"), trend_frame(0, "4h")
+    long_bar = {"o": 100.2, "h": 101.8, "l": 100.1, "c": 101.6, "v": 400.0}
+    short_bar = {"o": 99.8, "h": 99.9, "l": 98.2, "c": 98.4, "v": 400.0}
+
+    def strategies_found(df15: pd.DataFrame, htf: Optional[pd.DataFrame], structure_patch: Optional[dict[str, Any]] = None) -> set[tuple[str, str]]:
+        st15 = extract_structure(df15)
+        st15.update(structure_patch or {})
+        frames_in = {"15m": df15} if htf is None else {"15m": df15, "4h": htf, "1d": htf}
+        return {(c["strategy"], c["direction"]) for c in build_strategy_candidates(frames_in, {"15m": st15}, {}, {})}
+
+    long_df, short_df = breakout_frame(long_bar), breakout_frame(short_bar)
+    assert ("Breakout", "LONG") in strategies_found(long_df, up4)
+    for blocked_htf in (None, flat4, down4):  # missing, neutral and opposing higher timeframes
+        assert ("Breakout", "LONG") not in strategies_found(long_df, blocked_htf)
+    assert ("Breakout", "SHORT") in strategies_found(short_df, down4)
+    for blocked_htf in (None, flat4, up4):
+        assert ("Breakout", "SHORT") not in strategies_found(short_df, blocked_htf)
+    quiet_df = breakout_frame({"o": 100.0, "h": 100.3, "l": 99.7, "c": 100.0, "v": 100.0})
+    last_close = float(quiet_df.iloc[-1]["c"])
+    bull_reversal = {"choch_up": True, "swing_failure_low": True, "resistance": last_close + 0.5}
+    bear_reversal = {"choch_down": True, "swing_failure_high": True, "support": last_close - 0.5}
+    assert ("Reversal", "LONG") in strategies_found(quiet_df, up4, bull_reversal)
+    for blocked_htf in (None, flat4, down4):
+        assert ("Reversal", "LONG") not in strategies_found(quiet_df, blocked_htf, bull_reversal)
+    assert ("Reversal", "SHORT") in strategies_found(quiet_df, down4, bear_reversal)
+    for blocked_htf in (None, flat4, up4):
+        assert ("Reversal", "SHORT") not in strategies_found(quiet_df, blocked_htf, bear_reversal)
+
+    # ---- M6: a wide, trending 20-bar range is not "compact", even on a high-priced market ----
+    # At a $4,000 price the old 2.5%-of-price bound was ~$100, far wider than 6 ATR.
+    wide_df = breakout_frame({"o": 4004.0, "h": 4012.0, "l": 4003.0, "c": 4011.0, "v": 400.0}, base=4000.0, drift=0.5)
+    wide_row = wide_df.iloc[-1]
+    prior_width = float(wide_df.iloc[-21:-1]["h"].max() - wide_df.iloc[-21:-1]["l"].min())
+    assert prior_width > BREAKOUT_MAX_RANGE_ATR * float(wide_row["atr14"]), (prior_width, wide_row["atr14"])
+    assert prior_width < 0.025 * 4000  # the old filter would have passed this range
+    assert ("Breakout", "LONG") not in strategies_found(wide_df, up4)
+    # ...while the same breakout out of a tight range is still found.
+    tight_df = breakout_frame({"o": 4000.2, "h": 4001.8, "l": 4000.1, "c": 4001.6, "v": 400.0}, base=4000.0)
+    assert ("Breakout", "LONG") in strategies_found(tight_df, up4)
 
     # ---- M9: BOS is an event on the first closing candle, not a state on every later candle ----
     def bos_rows(prev_close: float, last_close: float, pivot: str) -> pd.DataFrame:
