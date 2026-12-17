@@ -44,6 +44,12 @@ SUPPORTED_INTERVALS = tuple(INTERVAL_MS)
 CACHE_NAMESPACE = "_gold_engine"
 STATE_NAMESPACE = "_gold_engine"
 SCHEMA_VERSION = 1
+# Trade-management alerts (entry/TP/stop/expiry) are queued in state and retried until
+# delivered. A queued alert older than this is dropped: a very late "stop touched" is noise.
+PENDING_ALERT_MAX_AGE_MS = 24 * 3_600_000
+PENDING_ALERT_QUEUE_LIMIT = 200
+# Alerts delayed beyond this get a "delivered late" note so the person knows the event is old.
+LATE_ALERT_NOTE_AFTER_MS = 15 * 60_000
 
 
 def env_float(name: str, default: Optional[float] = None) -> Optional[float]:
@@ -103,6 +109,8 @@ class Config:
     request_timeout: float = env_float("HL_REQUEST_TIMEOUT", 15.0) or 15.0
     request_retries: int = max(0, env_int("HL_REQUEST_RETRIES", 3))
     candle_bars: int = min(1000, max(230, env_int("CANDLE_HISTORY_BARS", 350)))
+    # Per-timeframe cap on persisted candles, so the cache file stops growing forever.
+    candle_cache_max_bars: int = max(500, env_int("CANDLE_CACHE_MAX_BARS", 2000))
     stale_multiplier: float = env_float("STALE_CANDLE_MULTIPLIER", 2.5) or 2.5
     minimum_coverage: float = env_float("MINIMUM_DATA_COVERAGE", 65.0) or 65.0
     strong_score: float = env_float("STRONG_SIGNAL_SCORE", 80.0) or 80.0
@@ -287,6 +295,7 @@ def load_stores(config: Config) -> tuple[dict[str, Any], dict[str, Any], dict[st
         "last_analysis_timestamp": None,
         "last_processed_candle_timestamp": {},
         "market_observations": [],
+        "pending_management_alerts": [],
         "last_macro": {},
     }
     for key, value in state_defaults.items():
@@ -300,7 +309,7 @@ def load_stores(config: Config) -> tuple[dict[str, Any], dict[str, Any], dict[st
         if not isinstance(state_ns.get(key), dict):
             state_ns[f"legacy_{key}_preserved"] = state_ns.get(key)
             state_ns[key] = {}
-    for key in ("signal_identifiers", "market_observations"):
+    for key in ("signal_identifiers", "market_observations", "pending_management_alerts"):
         if not isinstance(state_ns.get(key), list):
             state_ns[f"legacy_{key}_preserved"] = state_ns.get(key)
             state_ns[key] = []
@@ -542,10 +551,14 @@ def get_cached_candles(client: HyperliquidClient, cache_ns: dict[str, Any], coin
         fetched_clean, fetch_issues = [], {"invalid": 0, "duplicates": 0, "out_of_order": 0}
         api_error = type(exc).__name__
         LOG.warning("Candle refresh failed for %s %s (%s); cached candles will be marked stale", coin, interval, api_error)
-    # Overlap between cache and the deliberately backtracked API request is expected.
-    # Keep the entire valid cached history. Overlapping API candles are
-    # deduplicated by timestamp, but older records are never truncated.
+    # Overlap between cache and the deliberately backtracked API request is expected;
+    # overlapping API candles are deduplicated by timestamp. The newest bars are kept up to
+    # a fixed cap (never below the analysis window), so the cache file stays bounded. The
+    # analysed frame is built from the same trimmed list, so indicators see a stable window.
     merged, _merge_issues = normalize_candle_records(list(cached) + fetched_clean)
+    keep_bars = max(config.candle_cache_max_bars, config.candle_bars)
+    if len(merged) > keep_bars:
+        merged = merged[-keep_bars:]
     market_cache[interval] = merged
 
     # T is documented as the candle end timestamp. Only completed candles are used.
@@ -1516,10 +1529,17 @@ def same_live_setup(existing: dict[str, Any], candidate: dict[str, Any], now: in
         return False
     if existing.get("status") not in ("watching", "entry_zone_touched_unverified"):
         return False
+    if existing.get("status") == "entry_zone_touched_unverified":
+        # A triggered trade stays live until its stop or final target is touched;
+        # the waiting-setup expiry window does not apply to it.
+        return True
     created = parse_iso_ms(existing.get("created_at"))
     if created is None or now - created > config.setup_expiry_hours * 3_600_000:
         return False
     return True
+
+
+LIVE_SETUP_STATUSES = ("watching", "entry_zone_touched_unverified")
 
 
 def manage_active_setups(state_ns: dict[str, Any], five_minute: pd.DataFrame,
@@ -1535,7 +1555,9 @@ def manage_active_setups(state_ns: dict[str, Any], five_minute: pd.DataFrame,
         if not isinstance(setup, dict) or setup.get("status") not in ("watching", "entry_zone_touched_unverified"):
             continue
         created_ms = parse_iso_ms(setup.get("created_at")) or int(setup.get("signal_candle_time", now))
-        if now - created_ms > config.setup_expiry_hours * 3_600_000:
+        # Expiry only applies to setups still waiting for entry. Once the entry zone
+        # has triggered, the trade must keep being tracked for stop and targets.
+        if setup.get("status") == "watching" and now - created_ms > config.setup_expiry_hours * 3_600_000:
             setup["status"] = "expired"
             state_ns.setdefault("entry_status", {})[setup_id] = "expired"
             alerts.append({"key": f"{setup_id}:expired", "text": f"{setup.get('coin')} {setup.get('strategy')} {setup.get('direction')} setup expired."})
@@ -1609,9 +1631,11 @@ def manage_active_setups(state_ns: dict[str, Any], five_minute: pd.DataFrame,
                         alerts.append({"key": f"{setup_id}:entry", "text": f"{setup.get('coin')} {setup.get('direction')} entry zone reached. This is a price trigger only, execution is unverified."})
                 setup["last_managed_candle"] = candle_ts
                 last_managed = candle_ts
-                if setup.get("status") != "entry_zone_touched_unverified":
-                    break
-                # Same-bar targets are deliberately not processed after a possible entry.
+                if setup.get("status") not in ("watching", "entry_zone_touched_unverified"):
+                    break  # ambiguous entry path: terminal, stop scanning
+                # Still watching (zone not touched) or just triggered: keep scanning the
+                # backlog. Same-bar targets are deliberately not processed after a
+                # possible entry; the next candle is the first one eligible for them.
                 continue
 
             targets = [("TP1", finite_number(setup.get("tp1"))),
@@ -1643,6 +1667,10 @@ def manage_active_setups(state_ns: dict[str, Any], five_minute: pd.DataFrame,
                     touched.append(label)
                     state_ns.setdefault("tp_status", {}).setdefault(setup_id, {})[label] = "price_touched_execution_unverified"
                     alerts.append({"key": f"{setup_id}:{label}", "text": f"{setup.get('coin')} {setup.get('direction')} {label} level touched at {target:g}. Execution and realized P/L are unverified."})
+            if setup.get("status") == "entry_zone_touched_unverified":
+                defined = [label for label, target in targets if target is not None]
+                if defined and all(label in touched for label in defined):
+                    setup["status"] = "completed_targets_touched"
             setup["last_managed_candle"] = candle_ts
             last_managed = candle_ts
             if setup.get("status") not in ("entry_zone_touched_unverified",):
@@ -1954,35 +1982,141 @@ def market_context_is_valid(market: dict[str, Any]) -> bool:
 
 
 def create_or_reuse_setup(state_ns: dict[str, Any], setup: dict[str, Any], now: int,
-                          config: Config) -> tuple[dict[str, Any], bool]:
+                          config: Config) -> tuple[dict[str, Any] | None, bool]:
+    """Register a new setup, or return (None, False) when it must not be registered.
+
+    Returns (setup, True) for a newly registered, publishable setup; (existing, False)
+    for a still-live setup it duplicates; and (None, False) when nothing was registered:
+    the setup_id already has a record, or the strategy/direction/timeframe is cooling down.
+    A setup that is never announced must never be tracked, or the engine would send
+    entry/TP/stop alerts for a signal the user was never told about.
+    """
     active = state_ns.setdefault("active_trade_setups", {})
     for existing_id, existing in active.items():
         if isinstance(existing, dict) and same_live_setup(existing, setup, now, config):
             return existing, False
+    # setup_id is deterministic (coin, strategy, direction, timeframe, signal candle), so a
+    # repeat detection of the same candle must not overwrite a record that already exists,
+    # including finished ones (invalidated, ambiguous, completed, ...).
+    if setup["setup_id"] in active:
+        return None, False
     cooldown_key = f"{setup['strategy']}|{setup['direction']}|{setup['timeframe']}"
     stamps = state_ns.setdefault("notification_cooldowns", {})
     last = finite_number(stamps.get(cooldown_key)) if isinstance(stamps, dict) else None
-    is_new = last is None or now - last >= config.signal_cooldown_hours * 3_600_000
+    if last is not None and now - last < config.signal_cooldown_hours * 3_600_000:
+        return None, False
     active[setup["setup_id"]] = setup
-    if is_new and isinstance(stamps, dict):
+    if isinstance(stamps, dict):
         stamps[cooldown_key] = now
-    return setup, is_new
+    return setup, True
+
+
+def rank_setups(setups: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Best first: highest score, then highest coverage. Stable, so exact ties keep build order."""
+    return sorted(setups, key=lambda x: (-(finite_number(x.get("score")) or 0.0),
+                                         -(finite_number(x.get("coverage_pct")) or 0.0)))
 
 
 def attempt_pending_quick_alerts(config: Config, state_ns: dict[str, Any], market: dict[str, Any], bias: dict[str, str], test_mode: bool) -> None:
+    """Deliver new-signal alerts that are still pending (first attempt or a retry).
+
+    A signal is only worth sending while the setup is still waiting for its entry zone.
+    If the setup has since been invalidated, expired, triggered or otherwise moved on, the
+    "Entry Zone..." text is stale, so it is suppressed. The setup is also taken out of
+    tracking, because an alert the person never received must not be followed by entry,
+    TP or stop alerts for it.
+    """
     if test_mode:
         return
     active = state_ns.get("active_trade_setups", {})
     if not isinstance(active, dict):
         return
-    for setup in active.values():
+    for setup_id, setup in active.items():
         if not isinstance(setup, dict) or setup.get("notification_status") != "pending":
+            continue
+        status = setup.get("status")
+        if status != "watching":
+            LOG.info("Suppressing stale pending signal %s: setup status is now %s", setup_id, status)
+            setup["notification_status"] = "suppressed_stale"
+            setup.pop("notification_text", None)
+            if status in LIVE_SETUP_STATUSES:
+                setup["status"] = "stale_unsent"
+                state_ns.setdefault("entry_status", {})[setup_id] = "stale_signal_never_delivered"
             continue
         message = setup.get("notification_text")
         if isinstance(message, str) and telegram_send(config, message):
             setup["notification_status"] = "sent"
             setup.pop("notification_text", None)
             setup["notification_sent_at"] = iso_now()
+
+
+def enqueue_management_alerts(state_ns: dict[str, Any], alerts: list[dict[str, str]], now: int) -> None:
+    """Persist trade-management alerts so they survive a Telegram outage and are retried.
+
+    manage_active_setups has already committed the state transition by the time it returns
+    an alert, so the alert itself must be stored too or a failed send loses it for good.
+    Alert keys look like "<setup_id>:<event>"; the event part never contains a colon.
+    """
+    queue = state_ns.get("pending_management_alerts")
+    if not isinstance(queue, list):
+        queue = []
+        state_ns["pending_management_alerts"] = queue
+    queued_keys = {x.get("key") for x in queue if isinstance(x, dict)}
+    for alert in alerts:
+        key, text = alert.get("key"), alert.get("text")
+        if not key or not text or key in queued_keys:
+            continue
+        queue.append({"key": key, "setup_id": key.rsplit(":", 1)[0], "text": text,
+                      "queued_at": now, "attempts": 0})
+        queued_keys.add(key)
+    del queue[:-PENDING_ALERT_QUEUE_LIMIT]
+
+
+def deliver_management_alerts(config: Config, state_ns: dict[str, Any], test_mode: bool,
+                              now: Optional[int] = None) -> None:
+    """Send queued management alerts in order, keeping any that fail for the next run.
+
+    - Alerts wait while their setup's own signal alert is still pending, and are dropped if
+      that signal was suppressed as stale: the person never heard of the setup.
+    - After the first failed send the rest of the queue is kept untouched (Telegram is down;
+      do not burn the retry timeouts on every item).
+    - Alerts older than PENDING_ALERT_MAX_AGE_MS are discarded.
+    """
+    if test_mode:
+        return
+    queue = state_ns.get("pending_management_alerts")
+    if not isinstance(queue, list) or not queue:
+        return
+    now = utc_ms() if now is None else now
+    active = state_ns.get("active_trade_setups", {})
+    remaining: list[dict[str, Any]] = []
+    blocked = False
+    for item in queue:
+        if not isinstance(item, dict) or not isinstance(item.get("text"), str) or not item.get("key"):
+            continue
+        queued_at = finite_number(item.get("queued_at"))
+        queued_at = now if queued_at is None else queued_at
+        if now - queued_at > PENDING_ALERT_MAX_AGE_MS:
+            LOG.warning("Dropping management alert %s: queued too long ago to be useful", item["key"])
+            continue
+        setup = active.get(item.get("setup_id")) if isinstance(active, dict) else None
+        signal_status = setup.get("notification_status") if isinstance(setup, dict) else None
+        if signal_status == "suppressed_stale":
+            continue
+        if blocked or signal_status == "pending":
+            remaining.append(item)
+            continue
+        text = item["text"]
+        if now - queued_at > LATE_ALERT_NOTE_AFTER_MS:
+            detected = datetime.fromtimestamp(queued_at / 1000, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+            text += f" (Detected {detected}; delivered late.)"
+        if telegram_send(config, f"<b>GOLD MARKET WARNING</b>\n{h(text)}"):
+            record_alert_sent(state_ns, item["key"], now)
+        else:
+            item["attempts"] = int(finite_number(item.get("attempts")) or 0) + 1
+            remaining.append(item)
+            blocked = True
+    state_ns["pending_management_alerts"] = remaining
 
 
 def send_event_alerts(config: Config, state_ns: dict[str, Any], events: list[dict[str, str]], test_mode: bool) -> None:
@@ -2205,6 +2339,306 @@ def self_test() -> None:
     assert ambiguous_setup["status"] == "path_ambiguous_before_entry"
     assert any("entry_path_ambiguous" in alert["key"] for alert in ambiguous_alerts)
 
+    # Helpers for the lifecycle tests below.
+    def lifecycle_setup(created_ms: int, **overrides: Any) -> dict[str, Any]:
+        base = {
+            "coin": "xyz:GOLD", "strategy": "Pullback", "direction": "LONG", "timeframe": "15m",
+            "created_at": datetime.fromtimestamp(created_ms / 1000, timezone.utc).isoformat(),
+            "signal_candle_time": created_ms - 60_000, "status": "watching",
+            "entry_zone": [99.5, 100.5], "stop_loss": 98.0, "invalidation_price": 90.0,
+            "tp1": 102.0, "tp2": 104.0, "targets_touched": [],
+        }
+        base.update(overrides)
+        return base
+
+    def bars(start_ms: int, spec: list[tuple[float, float]]) -> pd.DataFrame:
+        return pd.DataFrame([{"T": start_ms + (i + 1) * 300_000, "h": h, "l": l}
+                             for i, (h, l) in enumerate(spec)])
+
+    # C1: a backlog of untouched 5m candles is scanned in ONE run, and entry is found on candle 6.
+    backlog_created = utc_ms() - 3 * 3_600_000
+    backlog_setup = lifecycle_setup(backlog_created)
+    backlog_bars = bars(backlog_created, [(103.0, 102.0)] * 5 + [(100.4, 99.6)])
+    backlog_state = {"active_trade_setups": {"backlog": backlog_setup}}
+    backlog_alerts = manage_active_setups(backlog_state, backlog_bars, {}, utc_ms(), Config())
+    assert backlog_setup["status"] == "entry_zone_touched_unverified", backlog_setup["status"]
+    assert any(a["key"] == "backlog:entry" for a in backlog_alerts)
+    assert backlog_setup["last_managed_candle"] == int(backlog_bars["T"].iloc[-1])
+
+    # C1: a backlog with no touch advances the cursor to the last candle and stays watching.
+    quiet_created = utc_ms() - 3 * 3_600_000
+    quiet_setup = lifecycle_setup(quiet_created)
+    quiet_bars = bars(quiet_created, [(103.0, 102.0)] * 6)
+    manage_active_setups({"active_trade_setups": {"quiet": quiet_setup}}, quiet_bars, {}, utc_ms(), Config())
+    assert quiet_setup["status"] == "watching"
+    assert quiet_setup["last_managed_candle"] == int(quiet_bars["T"].iloc[-1])
+
+    # C1: the same backlog produces entry and a later TP in a single run.
+    chain_created = utc_ms() - 3 * 3_600_000
+    chain_setup = lifecycle_setup(chain_created)
+    chain_bars = bars(chain_created, [(103.0, 102.5), (100.4, 99.6), (102.5, 100.8)])
+    chain_alerts = manage_active_setups({"active_trade_setups": {"chain": chain_setup}}, chain_bars, {}, utc_ms(), Config())
+    assert [a["key"] for a in chain_alerts] == ["chain:entry", "chain:TP1"], [a["key"] for a in chain_alerts]
+    assert chain_setup["status"] == "entry_zone_touched_unverified"
+
+    # H1: a triggered trade older than the expiry window is still tracked and its stop is seen.
+    old_created = utc_ms() - 20 * 3_600_000
+    triggered = lifecycle_setup(old_created, status="entry_zone_touched_unverified",
+                                last_managed_candle=old_created)
+    triggered_bars = bars(utc_ms() - 600_000, [(100.5, 99.0), (99.0, 97.5)])
+    triggered_alerts = manage_active_setups({"active_trade_setups": {"old-trade": triggered}},
+                                            triggered_bars, {}, utc_ms(), Config())
+    assert triggered["status"] == "stop_level_touched_unverified", triggered["status"]
+    assert any(a["key"] == "old-trade:stop" for a in triggered_alerts)
+    assert not any("expired" in a["key"] for a in triggered_alerts)
+    # ...and it still counts as live for duplicate-suppression despite its age.
+    assert same_live_setup(lifecycle_setup(old_created, status="entry_zone_touched_unverified"),
+                           {"strategy": "Pullback", "direction": "LONG", "timeframe": "15m"},
+                           utc_ms(), Config()) is True
+    # A watching setup of the same age is still expired.
+    assert same_live_setup(lifecycle_setup(old_created),
+                           {"strategy": "Pullback", "direction": "LONG", "timeframe": "15m"},
+                           utc_ms(), Config()) is False
+
+    # H2: touching every defined target completes the setup (TP1 then TP2 on separate candles).
+    done_created = utc_ms() - 3_600_000
+    done = lifecycle_setup(done_created, status="entry_zone_touched_unverified",
+                           last_managed_candle=done_created)
+    done_bars = bars(done_created, [(102.5, 100.8), (104.5, 102.0)])
+    done_alerts = manage_active_setups({"active_trade_setups": {"done": done}}, done_bars, {}, utc_ms(), Config())
+    assert done["status"] == "completed_targets_touched", done["status"]
+    assert done["targets_touched"] == ["TP1", "TP2"]
+    assert [a["key"] for a in done_alerts] == ["done:TP1", "done:TP2"]
+    assert same_live_setup(done, {"strategy": "Pullback", "direction": "LONG", "timeframe": "15m"},
+                           utc_ms(), Config()) is False
+    # A completed setup is not processed again.
+    assert manage_active_setups({"active_trade_setups": {"done": done}}, done_bars, {}, utc_ms(), Config()) == []
+
+    # H2: with only TP1 defined, TP1 alone completes it; with TP2 still pending it stays open.
+    partial = lifecycle_setup(done_created, status="entry_zone_touched_unverified", last_managed_candle=done_created)
+    manage_active_setups({"active_trade_setups": {"partial": partial}}, bars(done_created, [(102.5, 100.8)]), {}, utc_ms(), Config())
+    assert partial["status"] == "entry_zone_touched_unverified" and partial["targets_touched"] == ["TP1"]
+    single = lifecycle_setup(done_created, status="entry_zone_touched_unverified", last_managed_candle=done_created, tp2=None)
+    manage_active_setups({"active_trade_setups": {"single": single}}, bars(done_created, [(102.5, 100.8)]), {}, utc_ms(), Config())
+    assert single["status"] == "completed_targets_touched"
+
+    # H3/H4: registration rules in create_or_reuse_setup.
+    def reg_setup(setup_id: str = "S1", **overrides: Any) -> dict[str, Any]:
+        base = {"setup_id": setup_id, "coin": "xyz:GOLD", "strategy": "Pullback", "direction": "LONG",
+                "timeframe": "15m", "status": "watching", "created_at": iso_now()}
+        base.update(overrides)
+        return base
+
+    reg_now = utc_ms()
+    reg_config = Config()
+    # Fresh setup: registered, announced, cooldown stamped.
+    reg_state: dict[str, Any] = {}
+    got, is_new = create_or_reuse_setup(reg_state, reg_setup(), reg_now, reg_config)
+    assert is_new is True and got is reg_state["active_trade_setups"]["S1"]
+    assert reg_state["notification_cooldowns"]["Pullback|LONG|15m"] == reg_now
+    # H3: inside the cooldown a different candle is NOT registered and the stamp is untouched.
+    cool_state = {"notification_cooldowns": {"Pullback|LONG|15m": reg_now - 60_000}}
+    got, is_new = create_or_reuse_setup(cool_state, reg_setup("S2"), reg_now, reg_config)
+    assert got is None and is_new is False
+    assert "S2" not in cool_state.get("active_trade_setups", {})
+    assert cool_state["notification_cooldowns"]["Pullback|LONG|15m"] == reg_now - 60_000
+    # ...and once the cooldown has elapsed the same setup registers normally.
+    old_stamp_state = {"notification_cooldowns": {"Pullback|LONG|15m": reg_now - 4 * 3_600_000}}
+    got, is_new = create_or_reuse_setup(old_stamp_state, reg_setup("S3"), reg_now, reg_config)
+    assert is_new is True and "S3" in old_stamp_state["active_trade_setups"]
+    # A different strategy/direction is not affected by that cooldown.
+    got, is_new = create_or_reuse_setup(cool_state, reg_setup("S4", direction="SHORT"), reg_now, reg_config)
+    assert is_new is True and "S4" in cool_state["active_trade_setups"]
+    # H4: a finished record with the same setup_id is never overwritten, cooldown or not.
+    for finished in ("path_ambiguous_before_entry", "invalidated", "expired",
+                     "stop_level_touched_unverified", "completed_targets_touched"):
+        finished_record = reg_setup("DUP", status=finished, marker="keep-me")
+        dup_state: dict[str, Any] = {"active_trade_setups": {"DUP": finished_record}}
+        got, is_new = create_or_reuse_setup(dup_state, reg_setup("DUP"), reg_now, reg_config)
+        assert got is None and is_new is False, finished
+        assert dup_state["active_trade_setups"]["DUP"] is finished_record
+        assert finished_record["status"] == finished and finished_record["marker"] == "keep-me"
+        assert "notification_cooldowns" not in dup_state or not dup_state["notification_cooldowns"]
+    # A still-live duplicate is reused, not re-announced.
+    live_state: dict[str, Any] = {"active_trade_setups": {"L1": reg_setup("L1")}}
+    got, is_new = create_or_reuse_setup(live_state, reg_setup("L2"), reg_now, reg_config)
+    assert got is live_state["active_trade_setups"]["L1"] and is_new is False
+    assert "L2" not in live_state["active_trade_setups"]
+
+    # M1: the best-scoring setup is first regardless of strategy/timeframe build order.
+    ranked = rank_setups([
+        {"setup_id": "a", "score": 72.0, "coverage_pct": 90.0},
+        {"setup_id": "b", "score": 81.0, "coverage_pct": 85.0},
+        {"setup_id": "c", "score": 81.0, "coverage_pct": 95.0},
+        {"setup_id": "d", "score": 72.0, "coverage_pct": 90.0},
+        {"setup_id": "e"},
+    ])
+    assert [x["setup_id"] for x in ranked] == ["c", "b", "a", "d", "e"], [x["setup_id"] for x in ranked]
+
+    # ---- H5/H6/M3/M4/M12 ------------------------------------------------------
+    sent_messages: list[str] = []
+    send_ok = {"value": True}
+
+    def fake_send(_config: Config, message: str) -> bool:
+        if send_ok["value"]:
+            sent_messages.append(message)
+        return send_ok["value"]
+
+    real_send = globals()["telegram_send"]
+    globals()["telegram_send"] = fake_send
+    try:
+        q_now = utc_ms()
+        q_config = Config()
+
+        # H5: a failed send keeps the alert queued; the next run delivers it; no duplicates.
+        q_state: dict[str, Any] = {"active_trade_setups": {"Q1": {"status": "entry_zone_touched_unverified", "notification_status": "sent"}}}
+        enqueue_management_alerts(q_state, [{"key": "Q1:entry", "text": "Q1 entry <zone>"}], q_now)
+        enqueue_management_alerts(q_state, [{"key": "Q1:entry", "text": "Q1 entry <zone>"}], q_now)  # same alert again
+        assert len(q_state["pending_management_alerts"]) == 1
+        assert q_state["pending_management_alerts"][0]["setup_id"] == "Q1"
+        send_ok["value"] = False
+        deliver_management_alerts(q_config, q_state, False, q_now)
+        assert len(q_state["pending_management_alerts"]) == 1 and q_state["pending_management_alerts"][0]["attempts"] == 1
+        send_ok["value"] = True
+        deliver_management_alerts(q_config, q_state, False, q_now + 60_000)
+        assert q_state["pending_management_alerts"] == [] and len(sent_messages) == 1
+        assert "&lt;zone&gt;" in sent_messages[0] and "delivered late" not in sent_messages[0]
+        deliver_management_alerts(q_config, q_state, False, q_now + 120_000)
+        assert len(sent_messages) == 1  # delivered exactly once
+
+        # H5: an outage stops after the first failure, preserves order, and later alerts say they are late.
+        sent_messages.clear()
+        o_state: dict[str, Any] = {"active_trade_setups": {"Q2": {"notification_status": "sent"}}}
+        enqueue_management_alerts(o_state, [{"key": "Q2:entry", "text": "one"}, {"key": "Q2:TP1", "text": "two"}], q_now)
+        send_ok["value"] = False
+        deliver_management_alerts(q_config, o_state, False, q_now)
+        assert [x["key"] for x in o_state["pending_management_alerts"]] == ["Q2:entry", "Q2:TP1"]
+        assert [x["attempts"] for x in o_state["pending_management_alerts"]] == [1, 0]
+        send_ok["value"] = True
+        deliver_management_alerts(q_config, o_state, False, q_now + 3_600_000)
+        assert len(sent_messages) == 2 and "one" in sent_messages[0] and "two" in sent_messages[1]  # order preserved
+        assert "delivered late" in sent_messages[0]
+
+        # H5: alerts too old are dropped; test mode never sends or touches the queue.
+        sent_messages.clear()
+        old_state: dict[str, Any] = {"active_trade_setups": {}}
+        enqueue_management_alerts(old_state, [{"key": "Q3:stop", "text": "stale"}], q_now)
+        deliver_management_alerts(q_config, old_state, True, q_now)
+        assert len(old_state["pending_management_alerts"]) == 1 and not sent_messages
+        deliver_management_alerts(q_config, old_state, False, q_now + PENDING_ALERT_MAX_AGE_MS + 1)
+        assert old_state["pending_management_alerts"] == [] and not sent_messages
+
+        # H5/H6: management alerts wait while the signal alert is pending, and are dropped if it was suppressed.
+        gate_state: dict[str, Any] = {"active_trade_setups": {"G1": {"notification_status": "pending", "status": "watching"},
+                                                              "G2": {"notification_status": "suppressed_stale"}}}
+        enqueue_management_alerts(gate_state, [{"key": "G1:entry", "text": "g1"}, {"key": "G2:stop", "text": "g2"}], q_now)
+        deliver_management_alerts(q_config, gate_state, False, q_now)
+        assert [x["key"] for x in gate_state["pending_management_alerts"]] == ["G1:entry"] and not sent_messages
+        gate_state["active_trade_setups"]["G1"]["notification_status"] = "sent"
+        deliver_management_alerts(q_config, gate_state, False, q_now)
+        assert gate_state["pending_management_alerts"] == [] and len(sent_messages) == 1 and "g1" in sent_messages[0]
+
+        # H6: a pending signal is sent only while its setup is still watching.
+        sent_messages.clear()
+        stale_state: dict[str, Any] = {"active_trade_setups": {
+            "P-watch": {"status": "watching", "notification_status": "pending", "notification_text": "fresh signal"},
+            "P-inval": {"status": "invalidated", "notification_status": "pending", "notification_text": "old signal A"},
+            "P-exp": {"status": "expired", "notification_status": "pending", "notification_text": "old signal B"},
+            "P-trig": {"status": "entry_zone_touched_unverified", "notification_status": "pending", "notification_text": "old signal C"},
+        }}
+        attempt_pending_quick_alerts(q_config, stale_state, {}, {}, False)
+        pend = stale_state["active_trade_setups"]
+        assert sent_messages == ["fresh signal"], sent_messages
+        assert pend["P-watch"]["notification_status"] == "sent"
+        for stale_id in ("P-inval", "P-exp", "P-trig"):
+            assert pend[stale_id]["notification_status"] == "suppressed_stale" and "notification_text" not in pend[stale_id]
+        assert pend["P-inval"]["status"] == "invalidated" and pend["P-exp"]["status"] == "expired"
+        assert pend["P-trig"]["status"] == "stale_unsent"  # not tracked, so no TP/stop alerts for an unannounced signal
+        assert not same_live_setup(pend["P-trig"], {"strategy": "Pullback", "direction": "LONG", "timeframe": "15m"}, q_now, q_config)
+        # A failed send leaves a still-watching signal pending for the next run.
+        retry_state: dict[str, Any] = {"active_trade_setups": {"R": {"status": "watching", "notification_status": "pending", "notification_text": "retry me"}}}
+        send_ok["value"] = False
+        attempt_pending_quick_alerts(q_config, retry_state, {}, {}, False)
+        assert retry_state["active_trade_setups"]["R"]["notification_status"] == "pending"
+        send_ok["value"] = True
+        attempt_pending_quick_alerts(q_config, retry_state, {}, {}, False)
+        assert retry_state["active_trade_setups"]["R"]["notification_status"] == "sent"
+
+        # M3: test mode writes neither the state file nor the candle cache; a normal run writes both.
+        class _StubClient:
+            def __init__(self, *_a: Any, **_k: Any) -> None:
+                pass
+
+        def stub_analyze(_config: Config, _client: Any, _candle_ns: dict[str, Any], state_ns: dict[str, Any],
+                         test_mode: bool, force_report: bool) -> dict[str, Any]:
+            state_ns["market_observations"].append({"marker": "mutated-by-analysis"})
+            return {"market": {"coin": "xyz:GOLD"}, "derivatives": {"mark_price": 1.0}, "bias": {},
+                    "candidates": [], "setups": [], "events": [], "report": "r", "essential_ok": True,
+                    "force_report": force_report, "test_mode": test_mode}
+
+        real_analyze, real_client = globals()["analyze_market"], globals()["HyperliquidClient"]
+        globals()["analyze_market"], globals()["HyperliquidClient"] = stub_analyze, _StubClient
+        try:
+            with tempfile.TemporaryDirectory() as isolated_dir:
+                iso_cache, iso_state = Path(isolated_dir) / "c.json", Path(isolated_dir) / "s.json"
+                seeded = json.dumps({"keep": "me"})
+                iso_state.write_text(seeded, encoding="utf-8")
+                iso_config = Config(candles_file=iso_cache, state_file=iso_state)
+                import contextlib
+                import io
+                with contextlib.redirect_stdout(io.StringIO()):
+                    run_engine(iso_config, test_mode=True)
+                assert not iso_cache.exists(), "test mode created the candle cache"
+                assert iso_state.read_text(encoding="utf-8") == seeded, "test mode modified the state file"
+                sent_messages.clear()
+                with contextlib.redirect_stdout(io.StringIO()):
+                    run_engine(iso_config, test_mode=False)
+                assert iso_cache.exists()
+                assert "mutated-by-analysis" in iso_state.read_text(encoding="utf-8")
+        finally:
+            globals()["analyze_market"], globals()["HyperliquidClient"] = real_analyze, real_client
+
+        # M4: the engine-failure alert is never sent (or recorded) in test mode.
+        sent_messages.clear()
+        with tempfile.TemporaryDirectory() as fail_dir:
+            fail_state = Path(fail_dir) / "s.json"
+            fail_config = Config(candles_file=Path(fail_dir) / "c.json", state_file=fail_state,
+                                 tg_token="token", tg_chat_id="chat")
+            send_failure_alert(fail_config, True)
+            assert not sent_messages and not fail_state.exists()
+            send_failure_alert(fail_config, False)
+            assert len(sent_messages) == 1 and "ENGINE WARNING" in sent_messages[0] and fail_state.exists()
+            send_failure_alert(fail_config, False)
+            assert len(sent_messages) == 1  # rate-limited by the existing cooldown
+    finally:
+        globals()["telegram_send"] = real_send
+
+    # M12: the persisted candle cache is capped per timeframe, keeping the newest bars,
+    # and a cache already under the cap is left alone.
+    trim_interval = INTERVAL_MS["15m"]
+    trim_start = utc_ms() - 900 * trim_interval
+    trim_rows = [{"t": trim_start + i * trim_interval, "T": trim_start + (i + 1) * trim_interval - 1,
+                  "o": 100.0, "h": 101.0, "l": 99.0, "c": 100.5, "v": 10.0} for i in range(900)]
+
+    class _OfflineClient:
+        def fetch_candles(self, *_a: Any, **_k: Any) -> list[dict[str, Any]]:
+            raise RuntimeError("offline")
+
+    trim_store = {"candles": {"xyz:GOLD": {"15m": list(trim_rows)}}}
+    trim_config = Config(target_asset="xyz:GOLD", candle_bars=250, candle_cache_max_bars=500)
+    trim_frame, _trim_quality = get_cached_candles(_OfflineClient(), trim_store, "xyz:GOLD", "15m", trim_config, utc_ms())
+    stored = trim_store["candles"]["xyz:GOLD"]["15m"]
+    assert len(stored) == 500 and stored[-1]["t"] == trim_rows[-1]["t"] and stored[0]["t"] == trim_rows[-500]["t"]
+    assert len(trim_frame) <= 500
+    small_store = {"candles": {"xyz:GOLD": {"15m": list(trim_rows[:300])}}}
+    get_cached_candles(_OfflineClient(), small_store, "xyz:GOLD", "15m", trim_config, utc_ms())
+    assert len(small_store["candles"]["xyz:GOLD"]["15m"]) == 300
+    # The cap can never drop below the analysis window.
+    floor_store = {"candles": {"xyz:GOLD": {"15m": list(trim_rows)}}}
+    get_cached_candles(_OfflineClient(), floor_store, "xyz:GOLD", "15m",
+                       Config(target_asset="xyz:GOLD", candle_bars=700, candle_cache_max_bars=500), utc_ms())
+    assert len(floor_store["candles"]["xyz:GOLD"]["15m"]) == 700
+
 
 def analyze_market(config: Config, client: HyperliquidClient, candle_ns: dict[str, Any],
                    state_ns: dict[str, Any], test_mode: bool, force_report: bool) -> dict[str, Any]:
@@ -2252,12 +2686,17 @@ def analyze_market(config: Config, client: HyperliquidClient, candle_ns: dict[st
             setup = build_trade_setup(candidate, trusted_frames, trusted_structures, market, config)
             if setup:
                 setups.append(setup)
+        # Highest score first, so the best candidate wins the one-setup-per-coin slot.
+        setups = rank_setups(setups)
 
     five_minute = trusted_frames.get("5m", pd.DataFrame())
     management_frames = trusted_frames
     # Manage older setups before conflict/exposure checks for newly detected candidates.
     # Expiry is time-based and can still advance during a feed outage.
     management_alerts = [] if test_mode else manage_active_setups(state_ns, five_minute, management_frames, now, config)
+    # State transitions are already committed; queue their alerts in the same state write
+    # so a failed or suppressed send is retried instead of lost.
+    enqueue_management_alerts(state_ns, management_alerts, now)
 
     published: list[dict[str, Any]] = []
     if not test_mode:
@@ -2280,6 +2719,9 @@ def analyze_market(config: Config, client: HyperliquidClient, candle_ns: dict[st
                          setup["setup_id"], config.max_concurrent_risk_pct)
                 continue
             reused, is_new = create_or_reuse_setup(state_ns, setup, now, config)
+            if reused is None:
+                LOG.info("Not registering setup %s: cooldown active or setup_id already recorded", setup["setup_id"])
+                continue
             live_setups.append(reused)
             if is_new:
                 state_ns["signal_version"] = int(state_ns.get("signal_version", 0)) + 1
@@ -2297,7 +2739,6 @@ def analyze_market(config: Config, client: HyperliquidClient, candle_ns: dict[st
                 current_exposure += config.max_risk_pct
 
     warnings = make_market_warnings(config, derivatives, frames, structures, qualities, market, macro)
-    all_events = management_alerts + warnings
 
     state_ns["current_market_bias"] = bias
     state_ns["last_analysis_timestamp"] = iso_now()
@@ -2313,7 +2754,7 @@ def analyze_market(config: Config, client: HyperliquidClient, candle_ns: dict[st
         "market": market, "derivatives": derivatives, "frames": frames, "qualities": qualities,
         "structures": structures, "funding_history": funding_history, "macro": macro,
         "bias": bias, "candidates": candidates, "setups": setups, "published": published,
-        "events": all_events, "report": report, "essential_ok": essential_ok and higher_ok,
+        "events": warnings, "report": report, "essential_ok": essential_ok and higher_ok,
         "force_report": force_report, "test_mode": test_mode,
     }
 
@@ -2324,12 +2765,16 @@ def run_engine(config: Config, test_mode: bool = False, force_report: bool = Fal
     client = HyperliquidClient(config)
     result = analyze_market(config, client, candle_ns, state_ns, test_mode, force_report)
 
-    # Save pending setup notifications before network delivery to reduce duplicate alerts after a crash.
-    atomic_write_json(config.candles_file, candle_root)
-    atomic_write_json(config.state_file, state_root)
+    # Save pending setup notifications and queued alerts before network delivery to reduce
+    # duplicate alerts after a crash. Test mode never persists anything: the analysis above
+    # mutates observations and the funding/macro/candle caches, and a test run must not
+    # become the "previous observation" for the next real run.
+    if not test_mode:
+        atomic_write_json(config.candles_file, candle_root)
+        atomic_write_json(config.state_file, state_root)
 
     if test_mode:
-        LOG.info("TEST MODE: market analysis completed; Telegram messages are disabled.")
+        LOG.info("TEST MODE: market analysis completed; Telegram messages are disabled and no state or cache file is written.")
         LOG.info("Market=%s; price=%s; bias=%s; candidates=%d; valid_setups=%d",
                  result["market"]["coin"], result["derivatives"].get("mark_price"),
                  result["bias"], len(result["candidates"]), len(result["setups"]))
@@ -2339,6 +2784,7 @@ def run_engine(config: Config, test_mode: bool = False, force_report: bool = Fal
                      candidate["score"], candidate["coverage_pct"])
     else:
         attempt_pending_quick_alerts(config, state_ns, result["market"], result["bias"], False)
+        deliver_management_alerts(config, state_ns, False)
         send_event_alerts(config, state_ns, result["events"], False)
         report_day = utc_now().date().isoformat()
         daily_due = state_ns.get("last_full_report_date") != report_day
@@ -2347,8 +2793,9 @@ def run_engine(config: Config, test_mode: bool = False, force_report: bool = Fal
                 state_ns["last_full_report_timestamp"] = iso_now()
                 state_ns["last_full_report_date"] = report_day
 
-    atomic_write_json(config.candles_file, candle_root)
-    atomic_write_json(config.state_file, state_root)
+    if not test_mode:
+        atomic_write_json(config.candles_file, candle_root)
+        atomic_write_json(config.state_file, state_root)
     print("\n".join([
         f"Market: {result['market']['coin']}",
         f"Mark price: {fmt_price(result['derivatives'].get('mark_price'))}",
@@ -2381,6 +2828,22 @@ def run_discovery(config: Config) -> int:
     return 0
 
 
+def send_failure_alert(config: Config, test_mode: bool) -> None:
+    """Best-effort outage alert, rate-limited through the state file. Never sent in test mode."""
+    if test_mode or not (config.tg_token and config.tg_chat_id):
+        return
+    try:
+        _croot, sroot, _cns, sns = load_stores(config)
+        now_ms = utc_ms()
+        alert_key = "engine_run_failure"
+        if alert_cooldown_allows(sns, alert_key, now_ms, 1.0):
+            if telegram_send(config, "<b>GOLD ENGINE WARNING</b>\nThe latest run failed. No new signal is available from this run. Check the GitHub Actions log for the failure details."):
+                record_alert_sent(sns, alert_key, now_ms)
+                atomic_write_json(config.state_file, sroot)
+    except Exception:
+        LOG.warning("Could not persist or deliver the engine-failure alert")
+
+
 def main() -> int:
     configure_logging()
     parser = argparse.ArgumentParser(description="Hyperliquid GOLD perpetual signal-only engine")
@@ -2401,18 +2864,8 @@ def main() -> int:
         return 130
     except Exception as exc:
         LOG.exception("Engine run failed: %s", exc)
-        # Best-effort outage alert, rate-limited through the existing state file.
-        if not args.discover and config.tg_token and config.tg_chat_id:
-            try:
-                _croot, sroot, _cns, sns = load_stores(config)
-                now_ms = utc_ms()
-                alert_key = "engine_run_failure"
-                if alert_cooldown_allows(sns, alert_key, now_ms, 1.0):
-                    if telegram_send(config, "<b>GOLD ENGINE WARNING</b>\nThe latest run failed. No new signal is available from this run. Check the GitHub Actions log for the failure details."):
-                        record_alert_sent(sns, alert_key, now_ms)
-                        atomic_write_json(config.state_file, sroot)
-            except Exception:
-                LOG.warning("Could not persist or deliver the engine-failure alert")
+        if not args.discover:
+            send_failure_alert(config, args.test)
         return 1
 
 
