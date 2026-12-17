@@ -64,6 +64,13 @@ def env_float(name: str, default: Optional[float] = None) -> Optional[float]:
         return default
 
 
+def env_num(name: str, default: float) -> float:
+    """Like env_float for settings that always have a default. An explicit 0 stays 0
+    (the old `env_float(...) or default` pattern silently turned it into the default)."""
+    value = env_float(name, default)
+    return default if value is None else value
+
+
 def env_int(name: str, default: int) -> int:
     raw = os.getenv(name)
     if raw is None or raw.strip() == "":
@@ -106,39 +113,42 @@ class Config:
     target_dex: str = os.getenv("HL_GOLD_DEX", "").strip()
     candles_file: Path = Path(os.getenv("CANDLE_CACHE_FILE", "candle_cache.json"))
     state_file: Path = Path(os.getenv("STATE_FILE", "state.json"))
-    request_timeout: float = env_float("HL_REQUEST_TIMEOUT", 15.0) or 15.0
+    request_timeout: float = env_num("HL_REQUEST_TIMEOUT", 15.0)
     request_retries: int = max(0, env_int("HL_REQUEST_RETRIES", 3))
     candle_bars: int = min(1000, max(230, env_int("CANDLE_HISTORY_BARS", 350)))
     # Per-timeframe cap on persisted candles, so the cache file stops growing forever.
     candle_cache_max_bars: int = max(500, env_int("CANDLE_CACHE_MAX_BARS", 2000))
-    stale_multiplier: float = env_float("STALE_CANDLE_MULTIPLIER", 2.5) or 2.5
-    minimum_coverage: float = env_float("MINIMUM_DATA_COVERAGE", 65.0) or 65.0
-    strong_score: float = env_float("STRONG_SIGNAL_SCORE", 80.0) or 80.0
-    valid_score: float = env_float("VALID_SIGNAL_SCORE", 70.0) or 70.0
-    watch_score: float = env_float("WATCHLIST_SCORE", 55.0) or 55.0
-    minimum_rr: float = env_float("MINIMUM_REWARD_RISK", 1.8) or 1.8
-    max_risk_pct: float = env_float("MAX_ACCOUNT_RISK_PCT", 0.5) or 0.5
-    max_concurrent_risk_pct: float = env_float("MAX_CONCURRENT_RISK_PCT", 1.0) or 1.0
+    stale_multiplier: float = env_num("STALE_CANDLE_MULTIPLIER", 2.5)
+    minimum_coverage: float = env_num("MINIMUM_DATA_COVERAGE", 65.0)
+    strong_score: float = env_num("STRONG_SIGNAL_SCORE", 80.0)
+    valid_score: float = env_num("VALID_SIGNAL_SCORE", 70.0)
+    watch_score: float = env_num("WATCHLIST_SCORE", 55.0)
+    minimum_rr: float = env_num("MINIMUM_REWARD_RISK", 1.8)
+    max_risk_pct: float = env_num("MAX_ACCOUNT_RISK_PCT", 0.5)
+    max_concurrent_risk_pct: float = env_num("MAX_CONCURRENT_RISK_PCT", 1.0)
     account_equity: Optional[float] = field(default_factory=lambda: env_float("ACCOUNT_EQUITY_USD"))
     contract_multiplier: Optional[float] = field(default_factory=lambda: env_float("CONTRACT_MULTIPLIER"))
     taker_fee_rate: Optional[float] = field(default_factory=lambda: env_float("TAKER_FEE_RATE"))
     leverage: Optional[float] = field(default_factory=lambda: env_float("CONFIGURED_LEVERAGE"))
-    funding_period_hours: float = env_float("FUNDING_PERIOD_HOURS", 1.0) or 1.0
+    funding_period_hours: float = env_num("FUNDING_PERIOD_HOURS", 1.0)
     expected_hold_hours: Optional[float] = field(default_factory=lambda: env_float("EXPECTED_HOLD_HOURS"))
-    signal_cooldown_hours: float = env_float("SIGNAL_COOLDOWN_HOURS", 3.0) or 3.0
-    setup_expiry_hours: float = env_float("SETUP_EXPIRY_HOURS", 12.0) or 12.0
-    oi_change_alert_pct: float = env_float("OI_CHANGE_ALERT_PCT", 3.0) or 3.0
-    abnormal_funding_abs: float = env_float("ABNORMAL_FUNDING_ABS", 0.0005) or 0.0005
-    volatility_alert_atr_pct: float = env_float("VOLATILITY_ALERT_ATR_PCT", 0.008) or 0.008
-    volatility_expansion_multiplier: float = env_float("VOLATILITY_EXPANSION_MULTIPLIER", 1.5) or 1.5
+    signal_cooldown_hours: float = env_num("SIGNAL_COOLDOWN_HOURS", 3.0)
+    setup_expiry_hours: float = env_num("SETUP_EXPIRY_HOURS", 12.0)
+    # OI/price "since previous observation" is only trusted when that observation is recent;
+    # after an outage or a very late cron the change would span an unknown, longer window.
+    observation_max_age_minutes: float = env_num("OBSERVATION_MAX_AGE_MINUTES", 30.0)
+    oi_change_alert_pct: float = env_num("OI_CHANGE_ALERT_PCT", 3.0)
+    abnormal_funding_abs: float = env_num("ABNORMAL_FUNDING_ABS", 0.0005)
+    volatility_alert_atr_pct: float = env_num("VOLATILITY_ALERT_ATR_PCT", 0.008)
+    volatility_expansion_multiplier: float = env_num("VOLATILITY_EXPANSION_MULTIPLIER", 1.5)
     fred_api_key: str = os.getenv("FRED_API_KEY", "").strip()
     dxy_fred_series: str = os.getenv("FRED_DXY_SERIES", "").strip()
     macro_rss_urls: list[str] = field(default_factory=lambda: [x.strip() for x in os.getenv("MACRO_RSS_URLS", "").split(",") if x.strip()])
-    macro_refresh_hours: float = env_float("MACRO_REFRESH_HOURS", 6.0) or 6.0
+    macro_refresh_hours: float = env_num("MACRO_REFRESH_HOURS", 6.0)
     macro_calendar_days: int = env_int("FRED_CALENDAR_LOOKAHEAD_DAYS", 14)
     tg_token: str = os.getenv("TG_BOT_TOKEN", "").strip()
     tg_chat_id: str = os.getenv("TG_CHAT_ID", "").strip()
-    telegram_timeout: float = env_float("TELEGRAM_TIMEOUT", 15.0) or 15.0
+    telegram_timeout: float = env_num("TELEGRAM_TIMEOUT", 15.0)
     market_name: str = "GOLD perpetual"
 
     def validate(self) -> None:
@@ -176,6 +186,8 @@ class Config:
             raise ValueError("CONFIGURED_LEVERAGE must be positive")
         if self.funding_period_hours <= 0:
             raise ValueError("FUNDING_PERIOD_HOURS must be positive")
+        if self.observation_max_age_minutes <= 0 or self.telegram_timeout <= 0:
+            raise ValueError("OBSERVATION_MAX_AGE_MINUTES and TELEGRAM_TIMEOUT must be positive")
         if self.expected_hold_hours is not None and self.expected_hold_hours < 0:
             raise ValueError("EXPECTED_HOLD_HOURS cannot be negative")
 
@@ -696,7 +708,7 @@ def add_indicators(frame: pd.DataFrame, interval: str) -> pd.DataFrame:
 def extract_structure(df: pd.DataFrame) -> dict[str, Any]:
     if df.empty:
         return {"trend": "unavailable", "label": "Unavailable", "bos_up": False, "bos_down": False,
-                "choch_up": False, "choch_down": False, "swing_failure_high": False,
+                "bos_up_event": False, "bos_down_event": False, "choch_up": False, "choch_down": False, "swing_failure_high": False,
                 "swing_failure_low": False, "pivot_highs": [], "pivot_lows": [],
                 "resistance": None, "support": None}
     # Last three candles cannot confirm a symmetric 3-bar pivot.
@@ -726,6 +738,11 @@ def extract_structure(df: pd.DataFrame) -> dict[str, Any]:
     last_low = pivot_lows[-1]["price"] if pivot_lows else None
     bos_up = last_high is not None and last_close > last_high
     bos_down = last_low is not None and last_close < last_low
+    # bos_up/bos_down are STATES (true on every candle while price stays beyond the pivot).
+    # The *_event flags are true only on the candle that first closed beyond the level.
+    prev_close = float(df.iloc[-2]["c"]) if len(df) >= 2 else None
+    bos_up_event = bool(bos_up and prev_close is not None and prev_close <= last_high)
+    bos_down_event = bool(bos_down and prev_close is not None and prev_close >= last_low)
     # A swing failure pattern requires a wick through a confirmed level and a
     # close back inside the prior range on the current closed candle.
     swing_failure_high = last_high is not None and last_candle_high > last_high and last_close < last_high
@@ -735,6 +752,8 @@ def extract_structure(df: pd.DataFrame) -> dict[str, Any]:
         "label": label,
         "bos_up": bool(bos_up),
         "bos_down": bool(bos_down),
+        "bos_up_event": bos_up_event,
+        "bos_down_event": bos_down_event,
         "choch_up": bool(bos_up and trend == "bearish"),
         "choch_down": bool(bos_down and trend == "bullish"),
         "swing_failure_high": bool(swing_failure_high),
@@ -1046,13 +1065,21 @@ def derivatives_read(market: dict[str, Any], state_ns: dict[str, Any], now: int,
     previous = observations[-1] if isinstance(observations, list) and observations else None
     oi_change_pct = None
     prev_price_change_pct = None
+    previous_age_minutes: Optional[float] = None
     if isinstance(previous, dict) and previous.get("coin") == market.get("coin"):
-        prev_oi = finite_number(previous.get("open_interest"))
-        prev_mark = finite_number(previous.get("mark_price"))
-        if oi is not None and prev_oi not in (None, 0):
-            oi_change_pct = (oi / prev_oi - 1) * 100
-        if mark is not None and prev_mark not in (None, 0):
-            prev_price_change_pct = (mark / prev_mark - 1) * 100
+        prev_ts = finite_number(previous.get("timestamp"))
+        age_ms = now - prev_ts if prev_ts is not None else None
+        if age_ms is None or age_ms < 0 or age_ms > config.observation_max_age_minutes * 60_000:
+            # Do not present a multi-hour (or unknown-length) move as a short-term change.
+            LOG.info("Previous OI/price observation is too old or undated; short-term change unavailable")
+        else:
+            previous_age_minutes = round(age_ms / 60_000, 1)
+            prev_oi = finite_number(previous.get("open_interest"))
+            prev_mark = finite_number(previous.get("mark_price"))
+            if oi is not None and prev_oi not in (None, 0):
+                oi_change_pct = (oi / prev_oi - 1) * 100
+            if mark is not None and prev_mark not in (None, 0):
+                prev_price_change_pct = (mark / prev_mark - 1) * 100
 
     positioning = "Unavailable"
     if oi_change_pct is not None and prev_price_change_pct is not None:
@@ -1091,6 +1118,7 @@ def derivatives_read(market: dict[str, Any], state_ns: dict[str, Any], now: int,
         "open_interest_notional_estimate": oi * mark if oi is not None and mark is not None else None,
         "open_interest_change_pct": oi_change_pct,
         "price_change_since_previous_observation_pct": prev_price_change_pct,
+        "previous_observation_age_minutes": previous_age_minutes,
         "funding_rate": funding,
         "day_notional_volume": volume,
         "price_change_24h_pct": change_24h_pct,
@@ -1310,16 +1338,18 @@ def build_strategy_candidates(frames: dict[str, pd.DataFrame], structures: dict[
                 candidates.append({"strategy": "Breakout", "direction": "LONG", "timeframe": tf,
                                    "entry_reference": range_high, "entry_zone_low": range_high - 0.15 * atr,
                                    "entry_zone_high": range_high + 0.20 * atr, "atr": atr,
-                                   "signal_candle_time": last_close_time, "invalidation_price": range_high,
+                                   # A retest of the broken level is the entry, so only a close
+                                   # beyond the whole entry zone invalidates the breakout.
+                                   "signal_candle_time": last_close_time, "invalidation_price": range_high - 0.15 * atr,
                                    "reason": f"Closed-candle range break with relative volume {relvol:.2f}x.",
-                                   "invalidation": "A confirmed close back below the broken range high."})
+                                   "invalidation": "A confirmed close back below the entry zone under the broken range high."})
             if range_is_compact and close < range_low and body_bear:
                 candidates.append({"strategy": "Breakout", "direction": "SHORT", "timeframe": tf,
                                    "entry_reference": range_low, "entry_zone_low": range_low - 0.20 * atr,
                                    "entry_zone_high": range_low + 0.15 * atr, "atr": atr,
-                                   "signal_candle_time": last_close_time, "invalidation_price": range_low,
+                                   "signal_candle_time": last_close_time, "invalidation_price": range_low + 0.15 * atr,
                                    "reason": f"Closed-candle range break with relative volume {relvol:.2f}x.",
-                                   "invalidation": "A confirmed close back above the broken range low."})
+                                   "invalidation": "A confirmed close back above the entry zone over the broken range low."})
 
         # C. Reversal: RSI divergence at confirmed pivots plus a confirmed CHOCH.
         confirmed = df.iloc[:-3]
@@ -1461,6 +1491,12 @@ def build_trade_setup(candidate: dict[str, Any], frames: dict[str, pd.DataFrame]
             leverage_assessment = (f"Initial-margin-only adverse-move approximation {rough_distance_pct:.2f}% at {config.leverage:g}x; "
                                    f"stop distance {stop_distance_pct:.2f}%. This is not a liquidation-price calculation. "
                                    "Actual liquidation depends on maintenance margin, fees, funding, collateral and account state.")
+            if stop_distance_pct >= rough_distance_pct:
+                leverage_assessment += (" WARNING: the stop is at or beyond the adverse move that would use up the initial margin, "
+                                        "so the position would likely be liquidated before the stop. Use lower leverage.")
+            elif stop_distance_pct >= 0.5 * rough_distance_pct:
+                leverage_assessment += (" CAUTION: the stop uses over half of the initial-margin distance; maintenance margin "
+                                        "could trigger liquidation before the stop is reached.")
 
     sizing: dict[str, Any] = {
         "available": False,
@@ -1468,6 +1504,10 @@ def build_trade_setup(candidate: dict[str, Any], frames: dict[str, pd.DataFrame]
         "risk_pct": config.max_risk_pct,
     }
     multiplier = config.contract_multiplier
+    # Hard ceiling on position size: notional cannot exceed equity x the lowest applicable leverage.
+    leverage_limits = [x for x in (config.leverage, max_leverage) if x is not None and x > 0]
+    effective_leverage = min(leverage_limits) if leverage_limits else None
+    qty_failure_reason: Optional[str] = None
     if config.account_equity is not None and multiplier is not None and precision_available:
         risk_usd = config.account_equity * config.max_risk_pct / 100.0
         raw_qty = risk_usd / (risk * multiplier)
@@ -1476,7 +1516,20 @@ def build_trade_setup(candidate: dict[str, Any], frames: dict[str, pd.DataFrame]
             qty = float(Decimal(str(raw_qty)).quantize(quantum, rounding=ROUND_DOWN))
         except (ArithmeticError, ValueError, OverflowError):
             qty = 0.0
-            sizing["reason"] = "Quantity could not be represented safely at the exchange precision; setup size unavailable."
+            qty_failure_reason = "Quantity could not be represented safely at the exchange precision; setup size unavailable."
+        margin_capped = False
+        if qty > 0 and effective_leverage is not None:
+            max_qty_raw = config.account_equity * effective_leverage / (entry * multiplier)
+            if qty > max_qty_raw:
+                # A tight stop made the risk-based size larger than the account can margin.
+                try:
+                    qty = float(Decimal(str(max_qty_raw)).quantize(quantum, rounding=ROUND_DOWN))
+                    margin_capped = True
+                except (ArithmeticError, ValueError, OverflowError):
+                    qty = 0.0
+                if qty <= 0:
+                    qty_failure_reason = (f"Risk-based size exceeds what ACCOUNT_EQUITY_USD can margin at {effective_leverage:g}x "
+                                          "and the capped size rounds to zero; setup size unavailable.")
         if math.isfinite(qty) and qty > 0:
             notional = qty * entry * multiplier
             fees = notional * config.taker_fee_rate * 2.0 if config.taker_fee_rate is not None else None
@@ -1493,10 +1546,13 @@ def build_trade_setup(candidate: dict[str, Any], frames: dict[str, pd.DataFrame]
                 "funding_cost_estimate_usd": funding_cost, "risk_pct": config.max_risk_pct,
                 "sz_decimals": sz_decimals, "max_leverage": max_leverage,
                 "configured_leverage": config.leverage,
+                "effective_leverage_cap": effective_leverage, "margin_capped": margin_capped,
+                "margin_required_usd_estimate": notional / effective_leverage if effective_leverage else None,
+                "risk_usd_at_stop": qty * risk * multiplier,
                 "note": "Model sizing only. Contract multiplier and account equity must match the selected market and account.",
             }
-        elif "reason" not in sizing:
-            sizing["reason"] = f"Model quantity rounds to zero at exchange szDecimals={sz_decimals}; setup size unavailable."
+        else:
+            sizing["reason"] = qty_failure_reason or f"Model quantity rounds to zero at exchange szDecimals={sz_decimals}; setup size unavailable."
 
     return {
         "setup_id": hashlib.sha256(f"{market['coin']}|{candidate['strategy']}|{direction}|{tf}|{candidate['signal_candle_time']}".encode()).hexdigest()[:20],
@@ -1540,6 +1596,10 @@ def same_live_setup(existing: dict[str, Any], candidate: dict[str, Any], now: in
 
 
 LIVE_SETUP_STATUSES = ("watching", "entry_zone_touched_unverified")
+# Fields full_report_text reads from a setup; older stored records may lack some.
+REPORT_SETUP_KEYS = ("strategy", "direction", "timeframe", "entry_zone", "entry_reference", "tp1", "tp2",
+                     "stop_loss", "reward_risk_tp1", "reward_risk_tp2", "score", "coverage_pct",
+                     "reason", "invalidation")
 
 
 def manage_active_setups(state_ns: dict[str, Any], five_minute: pd.DataFrame,
@@ -1684,7 +1744,9 @@ def make_market_warnings(config: Config, derivatives: dict[str, Any], frames: di
     warnings: list[dict[str, str]] = []
     oi_change = finite_number(derivatives.get("open_interest_change_pct"))
     if oi_change is not None and abs(oi_change) >= config.oi_change_alert_pct:
-        warnings.append({"key": "oi_change", "text": f"GOLD open interest changed {oi_change:+.2f}% since the prior engine observation."})
+        age = finite_number(derivatives.get("previous_observation_age_minutes"))
+        window = f"over the last {age:.0f} min " if age is not None else ""
+        warnings.append({"key": "oi_change", "text": f"GOLD open interest changed {oi_change:+.2f}% {window}(since the prior engine observation)."})
     funding = finite_number(derivatives.get("funding_rate"))
     if funding is not None and abs(funding) >= config.abnormal_funding_abs:
         warnings.append({"key": "funding", "text": f"GOLD funding is outside the configured normal band: {funding:.6%}."})
@@ -1714,10 +1776,10 @@ def make_market_warnings(config: Config, derivatives: dict[str, Any], frames: di
         if tf_frame.empty or quality.get("stale", True) or quality.get("gappy", False):
             continue
         structure = structures.get(tf, {})
-        if structure.get("bos_up"):
-            warnings.append({"key": f"bos_up_{tf}", "text": f"GOLD has a confirmed {tf} close above its last confirmed swing high (BOS up)."})
-        if structure.get("bos_down"):
-            warnings.append({"key": f"bos_down_{tf}", "text": f"GOLD has a confirmed {tf} close below its last confirmed swing low (BOS down)."})
+        if structure.get("bos_up_event"):
+            warnings.append({"key": f"bos_up_{tf}", "text": f"GOLD's latest closed {tf} candle is the first to close above its last confirmed swing high (BOS up)."})
+        if structure.get("bos_down_event"):
+            warnings.append({"key": f"bos_down_{tf}", "text": f"GOLD's latest closed {tf} candle is the first to close below its last confirmed swing low (BOS down)."})
         if tf == "1h" and structure.get("swing_failure_low"):
             warnings.append({"key": "sfp_low_1h", "text": "GOLD 1H candle swept below a confirmed swing low and closed back above it (bullish swing-failure pattern)."})
         if tf == "1h" and structure.get("swing_failure_high"):
@@ -1870,7 +1932,9 @@ def full_report_text(market: dict[str, Any], derivatives: dict[str, Any], fundin
                   "", "<b>Positioning</b>",
                   f"24h volume: {compact(derivatives.get('day_notional_volume'))}",
                   f"Open interest: {compact(derivatives.get('open_interest_notional_estimate'))}"
-                  + (f" ({oi_change:+.2f}% since last run)" if oi_change is not None else ""),
+                  + (f" ({oi_change:+.2f}% over {derivatives['previous_observation_age_minutes']:.0f} min)"
+                     if oi_change is not None and finite_number(derivatives.get("previous_observation_age_minutes")) is not None
+                     else f" ({oi_change:+.2f}% since last run)" if oi_change is not None else ""),
                   "Funding: " + (f"{funding:.4%}" if funding is not None else "n/a")])
     if funding is not None and abs(funding) >= config.abnormal_funding_abs:
         lines.append(f"⚠️ {h(derivatives.get('crowding_read'))}")
@@ -1892,6 +1956,8 @@ def full_report_text(market: dict[str, Any], derivatives: dict[str, Any], fundin
             lo, hi = setup["entry_zone"]
             lines.extend([
                 f"<b>{h(setup['strategy'])} {h(setup['direction'])} ({h(setup['timeframe'])})</b>",
+                *([ "Status: price reached the entry zone (execution unverified); stop and targets are being tracked."]
+                  if setup.get("status") == "entry_zone_touched_unverified" else []),
                 f"Entry zone: {h(fmt_price(lo))} to {h(fmt_price(hi))}; reference {h(fmt_price(setup['entry_reference']))}",
                 f"TP1: {h(fmt_price(setup['tp1']))}; TP2: {h(fmt_price(setup['tp2']))}; TP3: {h(fmt_price(setup['tp3']))}",
                 f"Stop: {h(fmt_price(setup['stop_loss']))}; RR TP1 {setup['reward_risk_tp1']:.2f}:1, TP2 {setup['reward_risk_tp2']:.2f}:1; score {setup['score']:.1f}/100; coverage {setup['coverage_pct']:.0f}%",
@@ -1902,6 +1968,10 @@ def full_report_text(market: dict[str, Any], derivatives: dict[str, Any], fundin
             sizing = setup.get("position_sizing", {})
             if sizing.get("available"):
                 lines.append(f"Model quantity: {sizing['quantity']:.6g}; risk budget ${sizing['risk_budget_usd']:.2f}; notional estimate ${sizing['notional_usd_estimate']:.2f}")
+                if sizing.get("margin_capped"):
+                    lines.append(f"Quantity capped by margin at {sizing['effective_leverage_cap']:g}x: risk if stopped out is about ${sizing['risk_usd_at_stop']:.2f}, below the ${sizing['risk_budget_usd']:.2f} budget.")
+                if sizing.get("margin_required_usd_estimate") is not None:
+                    lines.append(f"Margin required estimate at {sizing['effective_leverage_cap']:g}x: ${sizing['margin_required_usd_estimate']:.2f}")
                 if sizing.get("round_trip_taker_fee_usd_estimate") is not None:
                     lines.append(f"Round-trip taker fee estimate: ${sizing['round_trip_taker_fee_usd_estimate']:.2f}")
                 if sizing.get("funding_cost_estimate_usd") is not None:
@@ -2639,6 +2709,131 @@ def self_test() -> None:
                        Config(target_asset="xyz:GOLD", candle_bars=700, candle_cache_max_bars=500), utc_ms())
     assert len(floor_store["candles"]["xyz:GOLD"]["15m"]) == 700
 
+    # ---- L1: an explicit 0 stays 0; unset or invalid falls back to the default ----
+    for env_name, env_value, expected in (("_SE_TEST_NUM", "0", 0.0), ("_SE_TEST_NUM", "2.5", 2.5),
+                                          ("_SE_TEST_NUM", "", 3.0), ("_SE_TEST_NUM", "abc", 3.0)):
+        os.environ[env_name] = env_value
+        try:
+            assert env_num(env_name, 3.0) == expected, (env_value, env_num(env_name, 3.0))
+        finally:
+            del os.environ[env_name]
+    assert env_num("_SE_TEST_UNSET", 3.0) == 3.0
+
+    # ---- M5: a breakout is invalidated only by a close beyond its whole entry zone ----
+    bo_interval = INTERVAL_MS["15m"]
+    bo_start = utc_ms() - 300 * bo_interval
+
+    def breakout_frame(final: dict[str, float]) -> pd.DataFrame:
+        bo_rows = []
+        for i in range(240):
+            px = 100 + 0.4 * math.sin(i / 3)
+            bo_rows.append({"t": bo_start + i * bo_interval, "T": bo_start + (i + 1) * bo_interval - 1,
+                            "o": px - 0.1, "h": px + 0.3, "l": px - 0.3, "c": px, "v": 100.0})
+        bo_rows.append({"t": bo_start + 240 * bo_interval, "T": bo_start + 241 * bo_interval - 1, **final})
+        bo_df = pd.DataFrame(bo_rows)
+        bo_df["time"] = pd.to_datetime(bo_df["t"], unit="ms", utc=True)
+        return add_indicators(bo_df.set_index("time").astype(float), "15m")
+
+    for bo_direction, bo_final in (("LONG", {"o": 100.2, "h": 101.8, "l": 100.1, "c": 101.6, "v": 400.0}),
+                                   ("SHORT", {"o": 99.8, "h": 99.9, "l": 98.2, "c": 98.4, "v": 400.0})):
+        bo_df = breakout_frame(bo_final)
+        found = [x for x in build_strategy_candidates({"15m": bo_df}, {"15m": extract_structure(bo_df)}, {}, {})
+                 if x["strategy"] == "Breakout" and x["direction"] == bo_direction]
+        assert len(found) == 1, bo_direction
+        cand = found[0]
+        if bo_direction == "LONG":
+            assert abs(cand["invalidation_price"] - cand["entry_zone_low"]) < 1e-9
+            assert cand["invalidation_price"] < cand["entry_reference"]  # was equal to the entry reference
+        else:
+            assert abs(cand["invalidation_price"] - cand["entry_zone_high"]) < 1e-9
+            assert cand["invalidation_price"] > cand["entry_reference"]
+
+    # ---- M9: BOS is an event on the first closing candle, not a state on every later candle ----
+    def bos_rows(prev_close: float, last_close: float, pivot: str) -> pd.DataFrame:
+        rows_b = [{"t": i * 900_000, "h": 105.0, "l": 95.0, "c": 100.0, "rsi14": 50.0,
+                   "pivot_high": False, "pivot_low": False} for i in range(50)]
+        rows_b[40]["pivot_high" if pivot == "high" else "pivot_low"] = True
+        rows_b[-2].update({"c": prev_close})
+        rows_b[-1].update({"c": last_close})
+        return pd.DataFrame(rows_b)
+
+    first_up = extract_structure(bos_rows(100.0, 106.0, "high"))
+    assert first_up["bos_up"] and first_up["bos_up_event"]
+    later_up = extract_structure(bos_rows(106.0, 107.0, "high"))
+    assert later_up["bos_up"] and not later_up["bos_up_event"]  # still beyond the level, but not new
+    first_down = extract_structure(bos_rows(100.0, 94.0, "low"))
+    assert first_down["bos_down"] and first_down["bos_down_event"]
+    later_down = extract_structure(bos_rows(94.0, 93.0, "low"))
+    assert later_down["bos_down"] and not later_down["bos_down_event"]
+    warn_market = {"context": {"markPx": "100"}}
+    warn_ok = {"15m": {"stale": False, "gappy": False}, "1h": {"stale": False, "gappy": False}}
+    warn_frame = {"15m": pd.DataFrame([{"c": 1.0}]), "1h": pd.DataFrame([{"c": 1.0}])}
+    event_keys = [w["key"] for w in make_market_warnings(Config(), {}, warn_frame, {"15m": first_up, "1h": later_up}, warn_ok, warn_market, {})]
+    assert "bos_up_15m" in event_keys and "bos_up_1h" not in event_keys, event_keys
+
+    # ---- M11: OI/price change only from a recent previous observation ----
+    oi_now = utc_ms()
+    oi_market = {"coin": "xyz:GOLD", "context": {"markPx": "101", "openInterest": "1030"}}
+    for age_min, expect_value in ((10, True), (180, False), (None, False)):
+        obs: dict[str, Any] = {"coin": "xyz:GOLD", "open_interest": 1000.0, "mark_price": 100.0}
+        if age_min is not None:
+            obs["timestamp"] = oi_now - age_min * 60_000
+        oi_state: dict[str, Any] = {"market_observations": [obs]}
+        oi_read = derivatives_read(oi_market, oi_state, oi_now, Config())
+        if expect_value:
+            assert abs(oi_read["open_interest_change_pct"] - 3.0) < 1e-9 and oi_read["previous_observation_age_minutes"] == 10.0
+            assert "over the last 10 min" in make_market_warnings(Config(), oi_read, {}, {}, {}, warn_market, {})[0]["text"]
+        else:
+            assert oi_read["open_interest_change_pct"] is None and oi_read["price_change_since_previous_observation_pct"] is None
+            assert oi_read["positioning_read"] == "Unavailable" and oi_read["previous_observation_age_minutes"] is None
+            assert not [w for w in make_market_warnings(Config(), oi_read, {}, {}, {}, warn_market, {}) if w["key"] == "oi_change"]
+        assert len(oi_state["market_observations"]) == 2  # the new observation is still recorded
+
+    # ---- M10: position size is capped by margin; liquidation-distance flags ----
+    m10_market = {"coin": "xyz:GOLD", "context": {"markPx": "100", "funding": "0.0001"},
+                  "metadata": {"maxLeverage": 100, "szDecimals": 2}}
+    m10_candidate = dict(candidate)
+    m10_candidate["signal_candle_time"] = int(utc_ms())
+    m10_frames, m10_structures = {"15m": setup_frame}, structures
+    base_cfg = dict(target_asset="xyz:GOLD", account_equity=1000, contract_multiplier=1, max_risk_pct=5.0)
+    uncapped = build_trade_setup(m10_candidate, m10_frames, m10_structures, m10_market, Config(**base_cfg))
+    assert uncapped is not None and uncapped["position_sizing"]["margin_capped"] is False
+    assert abs(uncapped["position_sizing"]["risk_usd_at_stop"] - uncapped["position_sizing"]["risk_budget_usd"]) < 0.05
+    capped = build_trade_setup(m10_candidate, m10_frames, m10_structures, m10_market, Config(leverage=1.0, **base_cfg))
+    cap_sizing = capped["position_sizing"]
+    assert cap_sizing["margin_capped"] is True and cap_sizing["available"] is True
+    assert cap_sizing["notional_usd_estimate"] <= 1000 * 1.0 + 1e-9, cap_sizing["notional_usd_estimate"]
+    assert cap_sizing["risk_usd_at_stop"] < cap_sizing["risk_budget_usd"]
+    assert cap_sizing["margin_required_usd_estimate"] <= 1000 + 1e-9
+    # The market's own maximum leverage is also a ceiling when no leverage is configured.
+    low_max_market = {**m10_market, "metadata": {"maxLeverage": 1, "szDecimals": 2}}
+    market_capped = build_trade_setup(m10_candidate, m10_frames, m10_structures, low_max_market, Config(**base_cfg))
+    assert market_capped["position_sizing"]["margin_capped"] is True
+    # A cap that rounds the size to zero reports that reason, not the generic one.
+    tiny = build_trade_setup(m10_candidate, m10_frames, m10_structures, m10_market,
+                             Config(leverage=1.0, **{**base_cfg, "account_equity": 0.5}))
+    assert tiny["position_sizing"]["available"] is False and "margin" in tiny["position_sizing"]["reason"]
+    # Stop vs approximate liquidation distance.
+    stop_pct = (capped["entry_reference"] - capped["stop_loss"]) / capped["entry_reference"] * 100
+    assert stop_pct > 1.0
+    warn_lev = 100.0 / (stop_pct * 0.9)   # initial-margin distance just inside the stop -> WARNING
+    caution_lev = 100.0 / (stop_pct * 1.5)  # stop uses 2/3 of it -> CAUTION
+    safe_lev = 100.0 / (stop_pct * 3.0)
+    for lev, flag in ((warn_lev, "WARNING"), (caution_lev, "CAUTION"), (safe_lev, None)):
+        lev_setup = build_trade_setup(m10_candidate, m10_frames, m10_structures, m10_market, Config(leverage=lev, **base_cfg))
+        text = lev_setup["leverage_assessment"]
+        assert (flag in text) if flag else ("WARNING" not in text and "CAUTION" not in text), (lev, text)
+
+    # ---- M2: the report lists live/published setups, not every valid candidate ----
+    report_market = {"coin": "xyz:GOLD", "context": {"markPx": "100"}}
+    report_args = (report_market, {}, [], {}, {}, {}, {}, {}, [])
+    assert "No trade setup passed" in full_report_text(*report_args, [], Config())
+    live_for_report = {**capped, "status": "entry_zone_touched_unverified"}
+    report_text = full_report_text(*report_args, [live_for_report], Config())
+    assert "1 trade setup(s)" in report_text and "price reached the entry zone" in report_text
+    assert "capped by margin" in report_text and "Margin required estimate" in report_text
+    assert all(k in capped for k in REPORT_SETUP_KEYS)  # a stored setup always has what the report reads
+
 
 def analyze_market(config: Config, client: HyperliquidClient, candle_ns: dict[str, Any],
                    state_ns: dict[str, Any], test_mode: bool, force_report: bool) -> dict[str, Any]:
@@ -2699,6 +2894,9 @@ def analyze_market(config: Config, client: HyperliquidClient, candle_ns: dict[st
     enqueue_management_alerts(state_ns, management_alerts, now)
 
     published: list[dict[str, Any]] = []
+    # The report lists setups the engine would actually act on. In test mode nothing is
+    # registered, so show the single best candidate (one live setup per coin is allowed).
+    report_setups: list[dict[str, Any]] = setups[:1]
     if not test_mode:
         active = state_ns.setdefault("active_trade_setups", {})
         live_setups = [x for x in active.values() if isinstance(x, dict) and x.get("status") in ("watching", "entry_zone_touched_unverified")]
@@ -2738,6 +2936,8 @@ def analyze_market(config: Config, client: HyperliquidClient, candle_ns: dict[st
                 state_ns["signal_identifiers"] = state_ns["signal_identifiers"][-1000:]
                 current_exposure += config.max_risk_pct
 
+        report_setups = [x for x in live_setups if isinstance(x, dict) and all(k in x for k in REPORT_SETUP_KEYS)]
+
     warnings = make_market_warnings(config, derivatives, frames, structures, qualities, market, macro)
 
     state_ns["current_market_bias"] = bias
@@ -2747,7 +2947,7 @@ def analyze_market(config: Config, client: HyperliquidClient, candle_ns: dict[st
             state_ns.setdefault("last_processed_candle_timestamp", {})[tf] = int(df.iloc[-1]["T"])
 
     report = full_report_text(market, derivatives, funding_history, frames, structures, qualities,
-                              macro, bias, candidates, setups, config)
+                              macro, bias, candidates, report_setups, config)
 
     # Persist analysis and pending notices before attempting network delivery.
     return {
