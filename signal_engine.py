@@ -1778,89 +1778,87 @@ def full_report_text(market: dict[str, Any], derivatives: dict[str, Any], fundin
                      frames: dict[str, pd.DataFrame], structures: dict[str, dict[str, Any]],
                      qualities: dict[str, dict[str, Any]], macro: dict[str, Any], bias: dict[str, str],
                      candidates: list[dict[str, Any]], setups: list[dict[str, Any]], config: Config) -> str:
-    ctx = market["context"]
-    funding_value = finite_number(derivatives.get("funding_rate"))
-    impact_value = finite_number(derivatives.get("impact_spread_pct"))
-    funding_text = f"{funding_value:.6%}" if funding_value is not None else "Unavailable"
-    impact_text = f"{impact_value:.4f}%" if impact_value is not None else "Unavailable"
-    lines = [f"<b>{h(market['coin'])} PERPETUAL | FULL MARKET REPORT</b>",
-             f"As of: {h(iso_now())}", "", "<b>1. Market Read</b>",
-             f"Mark: {h(fmt_price(derivatives.get('mark_price')))} | Mid: {h(fmt_price(derivatives.get('mid_price')))} | Oracle: {h(fmt_price(derivatives.get('oracle_price')))}",
-             f"24h Notional Volume: {h(fmt_price(derivatives.get('day_notional_volume')))}",
-             f"24h Price Change: {h(fmt_pct(derivatives.get('price_change_24h_pct')))}",
-             f"Previous 24h price reference: {h(fmt_price(ctx.get('prevDayPx')))}",
-             f"24h Base Volume: {h(ctx.get('dayBaseVlm') if ctx.get('dayBaseVlm') is not None else 'Unavailable')}",
-             "", "<b>2. Performance Snapshot</b>",
-             f"Mark vs oracle basis: {h(fmt_price((finite_number(ctx.get('markPx')) - finite_number(ctx.get('oraclePx'))) if finite_number(ctx.get('markPx')) is not None and finite_number(ctx.get('oraclePx')) is not None else None))}",
-             f"Impact-price spread estimate: {h(impact_text)}",
-             "", "<b>3. Derivatives Intelligence</b>",
-             f"Open Interest: {h(derivatives.get('open_interest') if derivatives.get('open_interest') is not None else 'Unavailable')} base units (exchange-reported)",
-             f"OI Notional Estimate (mark x OI): {h(fmt_price(derivatives.get('open_interest_notional_estimate')))}",
-             f"OI Change Since Last Engine Observation: {h(fmt_pct(derivatives.get('open_interest_change_pct')))}",
-             f"Funding: {h(funding_text)}",
-             f"Impact-price spread estimate: {h(impact_text)}",
-             f"Positioning read: {h(derivatives.get('positioning_read', 'Unavailable'))}",
-             f"Crowding read: {h(derivatives.get('crowding_read', 'Unavailable'))}"]
-    if funding_history:
-        rates = [x["funding_rate"] for x in funding_history if finite_number(x.get("funding_rate")) is not None]
-        latest = funding_history[-1]
-        latest_time = datetime.fromtimestamp(latest["time"] / 1000, timezone.utc).isoformat(timespec="seconds")
-        if rates:
-            lines.append(f"Funding history: {len(rates)} observations in the fetched window; latest {latest['funding_rate']:.6%} at {latest_time}; mean {sum(rates) / len(rates):.6%}; range {min(rates):.6%} to {max(rates):.6%}.")
-        else:
-            lines.append("Funding history: Returned no valid numeric observations")
-    else:
-        lines.append("Funding history: Unavailable")
+    """Short, phone-readable report: verdict first, detail only where it matters."""
+    def money(value: Any) -> str:
+        number = finite_number(value)
+        return "n/a" if number is None else f"${number:,.1f}"
 
-    lines.extend(["", "<b>4. Multi-Timeframe Analysis</b>"])
+    def compact(value: Any) -> str:
+        number = finite_number(value)
+        if number is None:
+            return "n/a"
+        for size, suffix in ((1e9, "B"), (1e6, "M"), (1e3, "K")):
+            if abs(number) >= size:
+                return f"${number / size:,.1f}{suffix}"
+        return f"${number:,.0f}"
+
+    def icon(text: Any) -> str:
+        return "🟢" if "Bullish" in str(text) else "🔴" if "Bearish" in str(text) else "⚪"
+
+    funding = finite_number(derivatives.get("funding_rate"))
+    oi_change = finite_number(derivatives.get("open_interest_change_pct"))
+    lines = [f"<b>{h(market['coin'])} | {h(money(derivatives.get('mark_price')))} "
+             f"({h(fmt_pct(derivatives.get('price_change_24h_pct')))} 24h)</b>",
+             f"{utc_now():%d %b %Y, %H:%M} UTC", "",
+             (f"<b>✅ {len(setups)} trade setup(s), details below</b>" if setups
+              else "<b>⏸ No trade setup passed the filters</b>"),
+             "", "<b>Bias</b>"]
+    for label, key in (("Scalp", "scalping"), ("Intraday", "intraday"), ("Swing", "swing")):
+        value = bias.get(key, "Unavailable")
+        lines.append(f"{icon(value)} {label}: {h(value)}")
+
+    lines.extend(["", "<b>Timeframes</b>"])
+    stretched: list[str] = []
+    levels: list[str] = []
     for tf in SUPPORTED_INTERVALS:
         df = frames.get(tf, pd.DataFrame())
-        quality = qualities.get(tf, {})
         if df.empty:
-            lines.append(f"{tf}: Unavailable")
+            lines.append(f"⚪ {tf}: unavailable")
             continue
         row = df.iloc[-1]
         struct = structures.get(tf, {})
-        lines.append(
-            f"{tf}: Close {fmt_price(row['c'])}, EMA9 {fmt_price(row.get('ema9'))}, EMA20 {fmt_price(row.get('ema20'))}, "
-            f"EMA50 {fmt_price(row.get('ema50'))}, EMA100 {fmt_price(row.get('ema100'))}, EMA200 {fmt_price(row.get('ema200'))}, "
-            f"RSI {finite_number(row.get('rsi14')) if finite_number(row.get('rsi14')) is not None else 'N/A'}, "
-            f"MACD hist {finite_number(row.get('macd_hist')) if finite_number(row.get('macd_hist')) is not None else 'N/A'}, "
-            f"ADX {finite_number(row.get('adx14')) if finite_number(row.get('adx14')) is not None else 'N/A'}, "
-            f"ATR {fmt_price(row.get('atr14'))}, VWAP {fmt_price(row.get('vwap'))}, "
-            f"BB [{fmt_price(row.get('bb_lower'))}, {fmt_price(row.get('bb_upper'))}], "
-            f"RelVol {finite_number(row.get('relative_volume')) if finite_number(row.get('relative_volume')) is not None else 'N/A'}; "
-            f"{struct.get('label', 'Structure unavailable')}; "
-            f"Support {fmt_price(struct.get('support'))}, resistance {fmt_price(struct.get('resistance'))}, "
-            f"BOS up/down {bool(struct.get('bos_up'))}/{bool(struct.get('bos_down'))}, "
-            f"CHOCH up/down {bool(struct.get('choch_up'))}/{bool(struct.get('choch_down'))}; "
-            f"swing failure low/high {bool(struct.get('swing_failure_low'))}/{bool(struct.get('swing_failure_high'))}; "
-            f"data age {quality.get('age_seconds', 'N/A')}s"
-        )
-    lines.extend(["", "<b>5. Market Bias</b>",
-                  f"Scalping: {h(bias.get('scalping'))}", f"Intraday: {h(bias.get('intraday'))}", f"Swing: {h(bias.get('swing'))}",
-                  "", "<b>6. Macro Drivers</b>"])
-    series = macro.get("series", {}) if isinstance(macro, dict) else {}
-    if series:
-        for key, item in series.items():
-            if isinstance(item, dict):
-                lines.append(f"{h(key)} ({h(item.get('series_id'))}): {h(item.get('value'))} on {h(item.get('date'))}; change {h(item.get('change'))}")
-    else:
-        lines.append("Macro series: Unavailable (configure FRED_API_KEY and optional FRED_DXY_SERIES).")
-    lines.append("DXY: " + h(macro.get("dxy_status", "Unavailable")))
-    lines.append(f"Macro observations retrieved: {h(macro.get('retrieved_at', 'Unavailable'))}; feeds and FRED may lag market time.")
-    releases = macro.get("upcoming_releases", [])
-    if releases:
-        for event in releases:
-            lines.append(f"Scheduled release date (FRED source calendar, time not supplied): {h(event.get('category'))} | {h(event.get('release_name'))} | {h(event.get('date'))}")
-    else:
-        lines.append("Upcoming CPI/PCE/employment/FOMC release dates: Unavailable (requires FRED_API_KEY and a published date in the configured lookahead window).")
-    headlines = macro.get("headlines", []) if isinstance(macro.get("headlines", []), list) else []
-    for headline in [x for x in headlines if isinstance(x, dict)][:5]:
-        lines.append(f"Headline: {h(headline.get('title'))} | Published: {h(headline.get('published') or 'date unavailable')} | Feed: {h(headline.get('feed') or 'Unavailable')}")
-    lines.append(h(macro.get("headline_note", "No configured news feeds.")))
+        direction = trend_direction(df)
+        mark_icon = "⚪" if not direction else "🟢" if direction > 0 else "🔴"
+        rsi, adx = finite_number(row.get("rsi14")), finite_number(row.get("adx14"))
+        parts = [f"RSI {rsi:.0f}" if rsi is not None else "RSI n/a",
+                 f"ADX {adx:.0f}" if adx is not None else "ADX n/a"]
+        if rsi is not None and (rsi >= 70 or rsi <= 30):
+            stretched.append(f"{tf} {'overbought' if rsi >= 70 else 'oversold'}")
+        for key, text in (("bos_up", "broke swing high"), ("bos_down", "broke swing low"),
+                          ("swing_failure_low", "swept low and recovered"),
+                          ("swing_failure_high", "swept high and rejected")):
+            if struct.get(key):
+                parts.append(text)
+        quality = qualities.get(tf, {})
+        if quality.get("stale") or quality.get("gappy"):
+            parts.append("⚠️ stale/gappy data")
+        lines.append(f"{mark_icon} {tf}: " + " · ".join(parts))
+        if tf in ("15m", "1h", "4h", "1d"):
+            levels.append(f"{tf}: {money(struct.get('support'))} / {money(struct.get('resistance'))}")
+    if stretched:
+        lines.append(f"⚠️ Stretched: {', '.join(stretched)}")
 
-    lines.extend(["", "<b>7. Trade Setup Review</b>"])
+    lines.extend(["", "<b>Last swing low / high</b>", *levels,
+                  "", "<b>Positioning</b>",
+                  f"24h volume: {compact(derivatives.get('day_notional_volume'))}",
+                  f"Open interest: {compact(derivatives.get('open_interest_notional_estimate'))}"
+                  + (f" ({oi_change:+.2f}% since last run)" if oi_change is not None else ""),
+                  "Funding: " + (f"{funding:.4%}" if funding is not None else "n/a")])
+    if funding is not None and abs(funding) >= config.abnormal_funding_abs:
+        lines.append(f"⚠️ {h(derivatives.get('crowding_read'))}")
+    if oi_change is not None:
+        lines.append(h(derivatives.get("positioning_read")))
+
+    macro = macro if isinstance(macro, dict) else {}
+    macro_lines = [f"{h(key)}: {h(item.get('value'))} ({h(item.get('date'))}, change {h(item.get('change'))})"
+                   for key, item in (macro.get("series") or {}).items() if isinstance(item, dict)]
+    macro_lines += [f"📅 {h(e.get('date'))}: {h(e.get('release_name'))}" for e in macro.get("upcoming_releases") or []]
+    macro_lines += [f"• {h(x.get('title'))} ({h(x.get('feed') or 'unknown feed')}, {h(x.get('published') or 'undated')})"
+                    for x in (macro.get("headlines") or [])[:3] if isinstance(x, dict)]
+    lines.extend(["", "<b>Macro</b>"])
+    lines.extend(macro_lines or ["No macro data this run."])
+
+    lines.extend(["", "<b>Trade setups</b>" if setups else "<b>Watchlist</b>"])
     if setups:
         for setup in setups:
             lo, hi = setup["entry_zone"]
@@ -1886,18 +1884,14 @@ def full_report_text(market: dict[str, Any], derivatives: dict[str, Any], fundin
             lines.append("Execution: Not verified. The engine does not execute trades.")
     else:
         watch = [c for c in candidates if c.get("score", 0) >= config.watch_score]
-        lines.append("No trade setup passed every score, coverage, entry-distance, stop, and reward/risk filter.")
         if watch:
             for candidate in watch[:5]:
-                lines.append(f"Watchlist: {h(candidate['strategy'])} {h(candidate['direction'])} {h(candidate['timeframe'])}, score {candidate['score']:.1f}, coverage {candidate['coverage_pct']:.0f}%.")
+                lines.append(f"{h(candidate['strategy'])} {h(candidate['direction'])} {h(candidate['timeframe'])}, score {candidate['score']:.1f}, coverage {candidate['coverage_pct']:.0f}%.")
 
-    lines.extend(["", "<b>8. Data Coverage and Limitations</b>"])
-    for tf, q in qualities.items():
-        lines.append(f"{h(tf)}: closed candles {q.get('closed', 0)}, stale={h(q.get('stale'))}, rejected={q.get('invalid_rows', 0)}, gaps={q.get('missing_candle_gaps', 0)}")
-    lines.extend(["", "<b>9. Final Engine Assessment</b>",
-                  "No exchange liquidation map, trader-level positioning, or verified execution feed is queried.",
-                  f"Configured maximum risk per trade: {config.max_risk_pct:.2f}% (a sizing cap, not a guarantee of maximum realized loss).",
-                  "This report is market analysis, not a promise of outcome."])
+        if not watch:
+            lines.append("Nothing close to qualifying.")
+    lines.extend(["", f"<i>Analysis only, not a promise of outcome. Max risk per trade {config.max_risk_pct:.2f}% (a sizing cap, not a loss guarantee). "
+                      "No liquidation map, trader positioning or execution feed.</i>"])
     return "\n".join(lines)
 
 
