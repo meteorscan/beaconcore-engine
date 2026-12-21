@@ -1850,6 +1850,9 @@ def fmt_pct(value: Any) -> str:
     return "Unavailable" if number is None else f"{number:+.2f}%"
 
 
+ENGINE_NAME = "AurumPulse"
+
+
 def quick_signal_text(setup: dict[str, Any], market: dict[str, Any], bias: dict[str, str]) -> str:
     def copyable(value: Any) -> str:
         # Plain number in <code>: tapping it in Telegram copies it, ready to paste.
@@ -1858,7 +1861,8 @@ def quick_signal_text(setup: dict[str, Any], market: dict[str, Any], bias: dict[
 
     low, high = setup["entry_zone"]
     return "\n".join([
-        f"<b>{h(setup['coin'])} {h(setup['direction'])}</b> ({h(setup['timeframe'])})",
+        f"⚡ <b>{ENGINE_NAME}</b>",
+        f"{'🟢' if setup['direction'] == 'LONG' else '🔴'} <b>{h(setup['coin'])} {h(setup['direction'])}</b> ({h(setup['timeframe'])})",
         "",
         f"Entry: {copyable(setup['entry_reference'])}",
         f"TP1: {copyable(setup['tp1'])}",
@@ -1893,7 +1897,8 @@ def full_report_text(market: dict[str, Any], derivatives: dict[str, Any], fundin
 
     funding = finite_number(derivatives.get("funding_rate"))
     oi_change = finite_number(derivatives.get("open_interest_change_pct"))
-    lines = [f"<b>{h(market['coin'])} | {h(money(derivatives.get('mark_price')))} "
+    lines = [f"⚡ <b>{ENGINE_NAME} | Daily Summary</b>",
+             f"<b>{h(market['coin'])} | {h(money(derivatives.get('mark_price')))} "
              f"({h(fmt_pct(derivatives.get('price_change_24h_pct')))} 24h)</b>",
              f"{utc_now():%d %b %Y, %H:%M} UTC", "",
              (f"<b>✅ {len(setups)} trade setup(s), details below</b>" if setups
@@ -1961,7 +1966,7 @@ def full_report_text(market: dict[str, Any], derivatives: dict[str, Any], fundin
         for setup in setups:
             lo, hi = setup["entry_zone"]
             lines.extend([
-                f"<b>{h(setup['strategy'])} {h(setup['direction'])} ({h(setup['timeframe'])})</b>",
+                f"{'🟢' if setup['direction'] == 'LONG' else '🔴'} <b>{h(setup['strategy'])} {h(setup['direction'])} ({h(setup['timeframe'])})</b>",
                 *([ "Status: price reached the entry zone (execution unverified); stop and targets are being tracked."]
                   if setup.get("status") == "entry_zone_touched_unverified" else []),
                 f"Entry zone: {h(fmt_price(lo))} to {h(fmt_price(hi))}; reference {h(fmt_price(setup['entry_reference']))}",
@@ -2026,6 +2031,7 @@ def telegram_send(config: Config, message: str, reply_to: Optional[int] = None) 
         LOG.warning("Telegram is not configured; message not sent. Set TG_BOT_TOKEN and TG_CHAT_ID.")
         return False
     url = f"https://api.telegram.org/bot{config.tg_token}/sendMessage"
+    message = message.replace("xyz:", "")  # hide the DEX prefix in everything sent
     for chunk in split_telegram_text(message):
         sent = False
         body: dict[str, Any] = {"chat_id": config.tg_chat_id, "text": chunk,
