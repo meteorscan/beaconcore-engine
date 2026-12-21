@@ -1851,22 +1851,22 @@ def fmt_pct(value: Any) -> str:
 
 
 def quick_signal_text(setup: dict[str, Any], market: dict[str, Any], bias: dict[str, str]) -> str:
+    def copyable(value: Any) -> str:
+        # Plain number in <code>: tapping it in Telegram copies it, ready to paste.
+        number = finite_number(value)
+        return "Unavailable" if number is None else f"<code>{f'{number:.4f}'.rstrip('0').rstrip('.')}</code>"
+
     low, high = setup["entry_zone"]
     return "\n".join([
-        f"<b>{h(setup['coin'])} PERPETUAL | {h(setup['direction'])}</b>",
-        f"Price: {h(fmt_price(market['context'].get('markPx')))}",
-        f"Market Bias: {h(bias.get('intraday', 'Unavailable'))}",
-        f"Strategy: {h(setup['strategy'])}",
-        f"Entry Zone: {h(fmt_price(low))} to {h(fmt_price(high))}",
-        f"Entry Reference: {h(fmt_price(setup['entry_reference']))}",
-        f"TP1: {h(fmt_price(setup['tp1']))} | TP2: {h(fmt_price(setup['tp2']))}",
-        f"Stop Loss: {h(fmt_price(setup['stop_loss']))}",
-        f"Reward/Risk: {setup['reward_risk_tp1']:.2f}:1 (TP1)",
-        f"Score: {setup['score']:.1f}/100 | Coverage: {setup['coverage_pct']:.0f}% | Confidence: {h(setup.get('confidence', 'Unavailable'))}",
-        f"Timeframe: {h(setup['timeframe'])}",
-        f"Reason: {h(setup['reason'])}",
-        f"Invalidation: {h(setup['invalidation'])} ({h(fmt_price(setup.get('invalidation_price')))} close confirmation)",
-        "<i>Signal only. Entry-zone touch is not a verified fill. Risk is not guaranteed.</i>",
+        f"<b>{h(setup['coin'])} {h(setup['direction'])}</b> ({h(setup['timeframe'])})",
+        "",
+        f"Entry: {copyable(setup['entry_reference'])}",
+        f"TP1: {copyable(setup['tp1'])}",
+        f"TP2: {copyable(setup['tp2'])}",
+        f"SL: {copyable(setup['stop_loss'])}",
+        "",
+        f"Zone: {h(fmt_price(low))} to {h(fmt_price(high))}",
+        f"Score: {setup['score']:.0f}/100 | RR (TP1): {setup['reward_risk_tp1']:.2f}",
     ])
 
 
@@ -2019,23 +2019,31 @@ def split_telegram_text(message: str, limit: int = 3800) -> list[str]:
     return chunks
 
 
-def telegram_send(config: Config, message: str) -> bool:
+def telegram_send(config: Config, message: str, reply_to: Optional[int] = None) -> int | bool:
+    """Send a message. Returns its Telegram message_id (True if none was given), or False on failure."""
+    message_id: Optional[int] = None
     if not config.tg_token or not config.tg_chat_id:
         LOG.warning("Telegram is not configured; message not sent. Set TG_BOT_TOKEN and TG_CHAT_ID.")
         return False
     url = f"https://api.telegram.org/bot{config.tg_token}/sendMessage"
     for chunk in split_telegram_text(message):
         sent = False
+        body: dict[str, Any] = {"chat_id": config.tg_chat_id, "text": chunk,
+                                "parse_mode": "HTML", "disable_web_page_preview": True}
+        if reply_to is not None:
+            # Still deliver the update if the original signal was deleted.
+            body["reply_parameters"] = {"message_id": reply_to, "allow_sending_without_reply": True}
         for attempt in range(3):
             try:
-                response = requests.post(url, json={"chat_id": config.tg_chat_id, "text": chunk,
-                                                    "parse_mode": "HTML", "disable_web_page_preview": True},
+                response = requests.post(url, json=body,
                                          timeout=config.telegram_timeout)
                 response.raise_for_status()
                 payload = response.json()
                 if not payload.get("ok"):
                     raise RuntimeError("Telegram returned ok=false")
                 sent = True
+                if message_id is None:
+                    message_id = (payload.get("result") or {}).get("message_id")
                 break
             except (requests.RequestException, ValueError, RuntimeError) as exc:
                 # Do not log the request URL: Telegram bot tokens are part of that URL.
@@ -2044,7 +2052,7 @@ def telegram_send(config: Config, message: str) -> bool:
                     time.sleep(0.8 * (2 ** attempt))
         if not sent:
             return False
-    return True
+    return message_id or True
 
 
 # ---------------------------------------------------------------------------
@@ -2120,7 +2128,10 @@ def attempt_pending_quick_alerts(config: Config, state_ns: dict[str, Any], marke
                 state_ns.setdefault("entry_status", {})[setup_id] = "stale_signal_never_delivered"
             continue
         message = setup.get("notification_text")
-        if isinstance(message, str) and telegram_send(config, message):
+        message_id = telegram_send(config, message) if isinstance(message, str) else False
+        if message_id:
+            if type(message_id) is int:
+                setup["telegram_message_id"] = message_id  # trade updates reply to this
             setup["notification_status"] = "sent"
             setup.pop("notification_text", None)
             setup["notification_sent_at"] = iso_now()
@@ -2186,26 +2197,14 @@ def deliver_management_alerts(config: Config, state_ns: dict[str, Any], test_mod
         if now - queued_at > LATE_ALERT_NOTE_AFTER_MS:
             detected = datetime.fromtimestamp(queued_at / 1000, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
             text += f" (Detected {detected}; delivered late.)"
-        if telegram_send(config, f"<b>GOLD MARKET WARNING</b>\n{h(text)}"):
+        reply_to = setup.get("telegram_message_id") if isinstance(setup, dict) else None
+        if telegram_send(config, f"<b>GOLD TRADE UPDATE</b>\n{h(text)}", reply_to=reply_to):
             record_alert_sent(state_ns, item["key"], now)
         else:
             item["attempts"] = int(finite_number(item.get("attempts")) or 0) + 1
             remaining.append(item)
             blocked = True
     state_ns["pending_management_alerts"] = remaining
-
-
-def send_event_alerts(config: Config, state_ns: dict[str, Any], events: list[dict[str, str]], test_mode: bool) -> None:
-    if test_mode:
-        return
-    now = utc_ms()
-    for event in events:
-        key = event["key"]
-        cooldown_hours = 12.0 if key.startswith("fred_release:") else 1.0
-        if not alert_cooldown_allows(state_ns, key, now, cooldown_hours):
-            continue
-        if telegram_send(config, f"<b>GOLD MARKET WARNING</b>\n{h(event['text'])}"):
-            record_alert_sent(state_ns, key, now)
 
 
 def fresh_analysis_frames(frames: dict[str, pd.DataFrame],
@@ -2555,10 +2554,14 @@ def self_test() -> None:
     sent_messages: list[str] = []
     send_ok = {"value": True}
 
-    def fake_send(_config: Config, message: str) -> bool:
-        if send_ok["value"]:
-            sent_messages.append(message)
-        return send_ok["value"]
+    replies: list[Optional[int]] = []
+
+    def fake_send(_config: Config, message: str, reply_to: Optional[int] = None) -> int | bool:
+        if not send_ok["value"]:
+            return False
+        sent_messages.append(message)
+        replies.append(reply_to)
+        return 1000 + len(sent_messages)
 
     real_send = globals()["telegram_send"]
     globals()["telegram_send"] = fake_send
@@ -2639,6 +2642,16 @@ def self_test() -> None:
         send_ok["value"] = True
         attempt_pending_quick_alerts(q_config, retry_state, {}, {}, False)
         assert retry_state["active_trade_setups"]["R"]["notification_status"] == "sent"
+
+        # Trade updates reply to the message that announced their setup.
+        sent_messages.clear()
+        replies.clear()
+        thread_state: dict[str, Any] = {"active_trade_setups": {
+            key: {"status": "watching", "notification_status": "pending", "notification_text": key} for key in ("A", "B")}}
+        attempt_pending_quick_alerts(q_config, thread_state, {}, {}, False)
+        enqueue_management_alerts(thread_state, [{"key": "B:TP1", "text": "b"}, {"key": "A:stop", "text": "a"}], q_now)
+        deliver_management_alerts(q_config, thread_state, False, q_now)
+        assert replies == [None, None, 1002, 1001], replies
 
         # M3: test mode writes neither the state file nor the candle cache; a normal run writes both.
         class _StubClient:
@@ -3048,7 +3061,6 @@ def run_engine(config: Config, test_mode: bool = False, force_report: bool = Fal
     else:
         attempt_pending_quick_alerts(config, state_ns, result["market"], result["bias"], False)
         deliver_management_alerts(config, state_ns, False)
-        send_event_alerts(config, state_ns, result["events"], False)
         report_day = utc_now().date().isoformat()
         daily_due = state_ns.get("last_full_report_date") != report_day
         if force_report or daily_due:
